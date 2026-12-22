@@ -91,7 +91,6 @@ def _analyze_python_file(py_path: Path, rel: str) -> list[Finding]:
 
 
 def _extract_ipynb_digest(nb_path: Path, rel: str) -> dict[str, Any] | None:
-    """提取 Jupyter Notebook 输出单元中残留的真实评测数值，供 Agent 与论文表格对账。"""
     try:
         nb = json.loads(nb_path.read_text(encoding="utf-8", errors="ignore"))
     except Exception:
@@ -113,7 +112,6 @@ def _extract_ipynb_digest(nb_path: Path, rel: str) -> dict[str, Any] | None:
 def analyze_repo(
     repo_dir: Path, cfg: ProjectConfig | None = None
 ) -> tuple[list[Finding], int, list[dict[str, Any]], list[str]]:
-    """扫描任意结构的学生代码仓库：AST、Notebook 残余输出、关键文件索引。"""
     cfg = cfg or ProjectConfig()
     findings: list[Finding] = []
     skip_dirs = {"venv", ".venv", "__pycache__", "node_modules", ".git"}

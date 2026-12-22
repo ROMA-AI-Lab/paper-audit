@@ -10,7 +10,6 @@ from ..models import Finding, Severity
 
 
 def _parse_bib_entries(bib_path: Path) -> list[tuple[str, str, str]]:
-    """轻量解析 .bib 条目，返回 (cite_key, title, year)。"""
     text = bib_path.read_text(encoding="utf-8", errors="ignore")
     entries = re.split(r"(?=@\w+\s*\{)", text)
     parsed: list[tuple[str, str, str]] = []
@@ -35,7 +34,6 @@ def _title_similarity(a: str, b: str) -> float:
 def analyze_bib_files(
     workspace: Path, offline: bool = False, max_check: int = 80
 ) -> tuple[list[Finding], int]:
-    """调用 OpenAlex + Crossref 公开接口核验 .bib 文献真实性（仅发送标题，绝不上传正文）。"""
     findings: list[Finding] = []
     bib_files = list(workspace.rglob("*.bib"))
     all_entries: list[tuple[str, str, str, str]] = []
@@ -50,7 +48,7 @@ def analyze_bib_files(
 
     to_check = all_entries[:max_check]
     with httpx.Client(
-        timeout=10.0, headers={"User-Agent": "paper-audit/0.1 (mailto:audit@example.org)"}
+        timeout=10.0, headers={"User-Agent": "paper-audit/0.3 (mailto:audit@example.org)"}
     ) as client:
         for rel, key, title, year in to_check:
             found = False

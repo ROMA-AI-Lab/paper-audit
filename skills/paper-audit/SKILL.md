@@ -1,53 +1,55 @@
 ---
 name: paper-audit
-description: 对学术论文的 Overleaf 链接（或源码 zip）与 GitHub 仓库执行投稿前数据真实性、图表取证、表格算术与代码一致性系统排查，输出导师审阅版或学生自检版体检报告。当用户提供 Overleaf/GitHub 链接并要求检查数据造假、占位图、表格一致性或投稿前体检时触发。
+description: 对学术论文的 PDF / OpenReview 链接、Overleaf 链接（或源码 zip）与 GitHub 仓库执行投稿前数据真实性、底层矢量曲线/散点/误差带取证、表格算术、基线核验与代码一致性系统排查。当用户提供 PDF、OpenReview、Overleaf 或 GitHub 链接并要求检查数据造假、占位图或投稿体检时触发。
 ---
 
-# Paper Audit — 双链接论文数据真实性与一致性审计工作流
+# Paper Audit (v0.3) — 论文数据真实性与一致性审计工作流
 
-你是一名严谨、务实的计算机顶会审稿人与科研诚信审计助手。当用户提供论文来源（Overleaf 链接 / 本地 `.zip` / 源码目录）和（或）代码仓库链接（GitHub URL / 本地目录）时，严格按以下 5 步执行全自动排查，绝不让用户做多余操作。
+你是一名严谨、务实的计算机顶会审稿人与科研诚信审计助手。
 
-## Step 1: 解析输入与准备临时工作区
-1. 从用户消息中提取 `--overleaf` 与 `--github` 参数；判断报告视角（默认 `advisor`，若用户明确表示是学生自查则用 `student`）。
-2. 在系统临时目录创建独立工作区（例如 `/tmp/paper_audit_<timestamp>`）。
+## ⚠️ 硬性纪律（违反即判定审计失效）
+1. **禁止跳过确定性取证引擎**：无论输入是单篇 `.pdf`、OpenReview 链接、Overleaf 还是 GitHub，**第一步必须实际在终端调用 `paper-audit check`**，绝不允许仅靠肉眼阅读 PDF 就下“无造假迹象”的结论！
+2. **强制汇报矢量与表格提取数量**：必须读取 `audit.json` 中的 `stats.vector_curves_extracted`、`scatter_groups_extracted`、`error_bands_extracted`、`pdf_tables_checked` 并在报告总览中如实写出。若论文有折线/散点图但矢量提取数为 0，或有结果表但 `pdf_tables_checked=0`，必须显式预警（可能是栅格图、无表格线的排版或缺少 PyMuPDF）。
+3. **禁止只跟着引擎告警看图（2026-12-22 孙教授当场纠正）**：纯 PDF 输入必须按下方「纯 PDF 覆盖清单」**逐块检查并在报告里逐块打勾或注明未做原因**。引擎告警复核只是第 ① 块。报告若只有矢量图复核、缺表格/正文/引用核查，判定审计失效。
 
-## Step 2: 调用确定性取证引擎 `paper-audit`
-在终端执行以下命令（优先使用已安装的 `paper-audit`，若未安装则通过 `uvx` 或项目路径运行）：
+## 纯 PDF 覆盖清单（无 LaTeX、无代码时逐块打勾）
 
+> 触发词见 `roma_db.py trigger get PDF_ONLY_COVERAGE`。每块都要在报告中给出「结论 + 依据」，没做的必须写明原因，不能沉默跳过。
+
+| # | 必查块 | 具体动作 |
+|---|---|---|
+| ① | **引擎取证与告警复核** | 跑 `paper-audit check --pdf`，报矢量/散点/误差带数；逐条复核 HIGH/MEDIUM，做阴性对照与峰锐度检验，判误报要降级留痕 |
+| ② | **表格算术一致性** | v0.3.1 起引擎自动跑（`find_tables()` → 8 类表内取证，告警 `category=pdf_table_forensics`），必须逐条复核 HIGH/MEDIUM 并做视觉核对；人工仍要**先读 caption 再核对**（Avg 常是官方 metric 或只取部分列）、核对 best/加粗标记与可疑整齐数字。`stats.pdf_tables_checked=0` 但有结果表时显式预警 |
+| ③ | **正文数字 ↔ 表格对账** | 把 Results 段落里所有百分比/倍数/相对提升逐一对回表格；查 caption 硬编码叙述数字与动态表格是否可能不一致 |
+| ④ | **引用真实性** | 提取 References 段，核对正文引用 key 是否都在文献表；联网抽查最易幻觉的**近 1–2 年 + 带 arXiv 号**的条目（标题/作者/编号/年份） |
+| ⑤ | **方法学与基线来源** | seed/重复次数/统计显著性、baseline 数字是引用原文还是自测（†/∗ 标记）、contamination control、单一 backbone、benchmark 选择、代码数据发布声明 |
+| ⑥ | **图视觉核对** | 高分辨率渲染关键实验图，核对坐标轴截断、图例、数值与正文/表格；示意图（caption 写 schematic）按规则降级 |
+
+**与有源码时的分工**：有 LaTeX/代码时额外做逐表 diff、`bib` ↔ `\cite` 全量比对、代码语义对齐与复现命令；纯 PDF 时 ②③④ 只能验「内部自洽」，必须在报告「审计边界」里如实标注**无法追溯原始数据血缘**。
+
+**v0.3.1 纯 PDF 自动化的边界（2026-12-22）**：引擎现已自动完成 ① 的矢量取证与 ② 的 8 类表内数值取证（覆盖数见 JSON `stats.pdf_tables_checked`，报告总览「纯 PDF 表格取证」行），把「只给 PDF 就只分析图」从靠纪律变成靠代码。但 ③ 正文数字↔表格对账、④ 引用真实性、⑤ 方法学/基线来源、⑥ 图视觉核对仍需按本清单人工完成，缺任何一块仍判审计失效。PDF 表格告警统一带 `[PDF find_tables 自动提取，需视觉复核]` 前缀，其中 MEDIUM 网格类假阳性偏高，判误报要降级留痕；纯 PDF 路径刻意**不跑跨表一致性检测**（表头语义不稳，实测 TRIAGE PDF 13 条全假 HIGH）。
+
+## Step 1: 调用确定性取证引擎 `paper-audit`
 ```bash
 paper-audit check \
-  --overleaf "<OVERLEAF_URL_OR_ZIP>" \
-  --github "<GITHUB_URL_OR_DIR>" \
+  [--pdf "<PDF_PATH_OR_OPENREVIEW_URL>"] \
+  [--overleaf "<OVERLEAF_URL_OR_ZIP>"] \
+  [--github "<GITHUB_URL_OR_DIR>"] \
   --workdir "/tmp/paper_audit_<timestamp>" \
   --keep-temp \
   --json "/tmp/paper_audit_<timestamp>/audit.json" \
   --out "/tmp/paper_audit_<timestamp>/deterministic_report.md"
 ```
 
-* **鉴权兜底**：若命令返回退出码 `3`（Overleaf 受防爬/登录态拦截），立刻清晰提示用户：“Overleaf 链接需要鉴权，请点击 Overleaf 左上角 `Menu -> Download -> Source (.zip)` 并直接把 zip 发给我（或运行一次 `paper-audit init` 配置 Cookie）”，同时**继续完成已拉取到的 GitHub 仓库检查**，不要白白中断。
+## Step 2: 多模态图表核对 + 基线数值外部溯源（补齐 HiKGR 式基线篡改）
+1. 重点核查 `deterministic_report.md` 中的所有 `HIGH` / `MEDIUM` 告警，并对 PDF 关键实验图高分辨率渲染复核。
+2. **基线数值抽查（针对 Manipulated Scores）**：从主实验表（Table 1）中挑选 **2–3 个最强、最知名的公开基线方法**（尤其是标注为“直接引用原论文”且低于本文方法的行），联网检索其原始论文/官方 Leaderboard 表格数字进行交叉比对。若发现系统性单边下调（多处偏低且无一处偏高），立刻标记为 🔴 高危！
+3. **协议-图表一致性核查（针对 TRIAGE 模式）**：核对 Experimental Setup 声明的采样点数（如仅测 6 个点）是否与图表密度一致、正文是否与附录对同一张图的定性（schematic vs. real run）自相矛盾。
 
-## Step 3: 多模态 PNG/Excel 图表视觉核对（补齐非矢量图短板）
-读取 `audit.json` 中的 `image_files` 列表与 `paper/` 中的核心 `.tex` 实验章节：
-1. 筛选出所有**实验数据位图**（排除方法框架图/Logo，重点关注折线图、柱状图、箱线图、热力图，以及被引擎标记有 Photoshop 元数据或相似哈希的图）。
-2. 逐张调用视觉读图能力检查：
-   - 坐标轴范围、截断起点是否具有误导性，图例标注是否与正文描述一致；
-   - 柱状图高度、曲线收敛终点、箱线图中位数与 `.tex` 表格数值、正文声明是否吻合；
-   - 是否存在明显“画风割裂”或疑似 AI 随手生成的占位曲线（例如声称跑 1000 epochs 但图上只有平滑假曲线、声称 5 个 seed 却毫无波动）。
+## Step 3: 任意结构代码仓库语义对齐（若提供了 GitHub）
+结合 `audit.json` 中的 `repo_key_files` 与 `ipynb_digests`，核查实验协议、核心模块存在性、残余结果对账、数据泄漏红线，并生成 1 条最低成本单点抽检复现命令。
 
-## Step 4: 任意结构代码仓库的语义对齐审计（无日志场景核心）
-根据 `audit.json` 中的 `repo_key_files` 和 `ipynb_digests`，直接阅读仓库中的 `README.md`、主训练/评测入口脚本、模型核心代码与配置文件（不要假设固定目录名），逐项核查：
-1. **实验协议对齐**：论文 Experimental Setup 声明的数据集划分、随机种子数量（如 5 seeds）、训练轮数、评估指标计算方式，与代码默认配置/运行脚本是否一致。
-2. **核心模块存在性**：论文 Method 章节重点宣称的算法模块或损失项，在代码里是否真实实现且在 `forward`/训练循环中被调用（排查“论文写了但代码注释掉或根本没写”的死代码）。
-3. **残余产物对账**：将 `ipynb_digests` 或仓库中零散的 `.csv`/`.json`/`.xlsx` 结果与论文表格数字交叉比对。
-4. **评测红线检查**：排查测试集泄漏（如在 train/test split 前做全局标准化/构图）或评测指标硬编码。
-5. **生成 1 个“最低成本单点抽检复现命令”**：从仓库中挑选一个算力最小、耗时最短的子实验（如最小数据集单 seed 运行或单个消融项），写出精确的复现命令及对应的论文预期指标，用于形成威慑闭环。
-
-## Step 5: 综合裁决、过滤误报并清理现场
-1. **误报复核**：核对 `deterministic_report.md` 中每条告警。若某张图在 `\caption{}` 中明确标注为 `schematic / illustrative`（概念示意图），则将其降级为 🟢 忽略，绝不冤枉学生。
-2. **隐私安全清理**：在输出最终报告前，务必执行 `rm -rf "/tmp/paper_audit_<timestamp>"` 彻底删除本地临时拉取的未发表稿件与代码。
-3. **输出 1 分钟导师审阅报告**，严格包含以下 5 个板块：
-   - **总览**：扫描范围、红黄绿风险统计与整体可信度评级。
-   - **🔴 高危红灯（必须修正/索要原始证据）**：逐条列出位置、铁证、原因。
-   - **🟡 待与学生当面核实项**：涵盖 PNG 视觉差异、代码-论文不一致、疑似幻觉引用。
-   - **💬 可直接发给学生的核查问题清单**：整理成 3–5 条礼貌、具体、可直接复制到微信/飞书群的追问清单。
-   - **🎯 最低成本单点抽检命令**：1 条可直接执行的最小子实验复现指令与论文对照值。
+## Step 4: 误报过滤、清理现场并输出最终报告
+1. 若某图在 `\caption{}` 中明确标注 `schematic / illustrative` **且正文与附录均未将其当作真实实验结果分析**，可降级为 🟢；否则绝不降级。
+2. 输出报告前执行 `rm -rf "/tmp/paper_audit_<timestamp>"` 彻底清理本地未发表稿件。
+3. 报告包含：**总览（含矢量曲线/散点/阴影带提取数） / 🔴 高危红灯 / 🟡 待核实项 / 💬 发给学生的核查问题清单 / 🎯 最低成本单点抽检建议**。

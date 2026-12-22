@@ -132,7 +132,6 @@ def _classify_metric(col_header: str, caption: str) -> str:
 
 
 def _check_grim_possible(val: float, decimals: int, n_samples: int) -> bool:
-    """检查数值 val（保留 decimals 位小数）是否能由 k / n_samples 四舍五入得到。"""
     if n_samples <= 0:
         return True
     scale = 100.0 if val > 1.0 else 1.0
@@ -386,7 +385,6 @@ def _check_table_internal(tb: ParsedTable, cfg: ProjectConfig) -> list[Finding]:
 
 
 def _check_cross_table_consistency(tables: list[ParsedTable]) -> list[Finding]:
-    """跨表对账：同一方法名 + 同一具名数据集列数值冲突检测。"""
     findings: list[Finding] = []
     registry: dict[tuple[str, str], list[tuple[float, str, str, str]]] = {}
 
@@ -435,7 +433,6 @@ def _check_cross_table_consistency(tables: list[ParsedTable]) -> list[Finding]:
 def analyze_latex_tables(
     workspace: Path, cfg: ProjectConfig | None = None
 ) -> tuple[list[Finding], int, int]:
-    """扫描所有 .tex 文件中的注释残留与表格取证。"""
     cfg = cfg or ProjectConfig()
     findings: list[Finding] = []
     tex_files = [

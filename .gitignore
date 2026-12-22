@@ -11,3 +11,6 @@ build/
 *.html
 audit_report*.md
 audit.json
+eth_iclr2027_pdfs/
+eth_iclr2027_pdfs.zip
+eth_vs_paperaudit_comparison.*

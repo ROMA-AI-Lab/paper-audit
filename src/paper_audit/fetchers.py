@@ -13,7 +13,7 @@ from .config import load_user_config
 
 
 class FetchError(RuntimeError):
-    """Raised when Overleaf or GitHub workspace cannot be fetched automatically."""
+    """Raised when PDF, Overleaf or GitHub workspace cannot be fetched automatically."""
 
 
 def _extract_zip(zip_path: Path, dest: Path) -> Path:
@@ -27,8 +27,44 @@ def _extract_zip(zip_path: Path, dest: Path) -> Path:
     return dest
 
 
+def fetch_pdf(source: str, dest: Path) -> Path:
+    """获取单篇 PDF（支持本地路径或 http(s) PDF / OpenReview / arXiv 链接）并放入工作区目录。"""
+    dest.mkdir(parents=True, exist_ok=True)
+    local_path = Path(source).expanduser()
+    if local_path.exists() and local_path.is_file():
+        target = dest / local_path.name
+        shutil.copy2(local_path, target)
+        return dest
+
+    url = source.strip()
+    m_or = re.search(r"openreview\.net/forum\?id=([A-Za-z0-9_-]+)", url)
+    if m_or:
+        url = f"https://openreview.net/pdf?id={m_or.group(1)}"
+    m_ax = re.search(r"arxiv\.org/abs/([0-9]+\.[0-9]+(?:v\d+)?)", url)
+    if m_ax:
+        url = f"https://arxiv.org/pdf/{m_ax.group(1)}.pdf"
+
+    if url.startswith(("http://", "https://")):
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=60.0,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; paper-audit/0.3)"},
+        ) as client:
+            resp = client.get(url)
+            if resp.status_code == 200 and resp.content[:4] == b"%PDF":
+                fname = "submission.pdf"
+                if m_or:
+                    fname = f"openreview_{m_or.group(1)}.pdf"
+                elif m_ax:
+                    fname = f"arxiv_{m_ax.group(1)}.pdf"
+                (dest / fname).write_bytes(resp.content)
+                return dest
+            raise FetchError(f"无法从链接下载有效 PDF ({url})，HTTP {resp.status_code}。")
+
+    raise FetchError(f"未找到本地 PDF 文件或有效 URL: {source}")
+
+
 def fetch_github(source: str, dest: Path) -> Path:
-    """拉取 GitHub 公开/私有仓库，或直接复用本地代码目录 / zip。"""
     local_path = Path(source).expanduser()
     if local_path.exists():
         if local_path.is_dir():
@@ -68,18 +104,14 @@ def _parse_overleaf_url(url: str) -> tuple[str | None, str | None]:
 
 
 def fetch_overleaf(source: str, dest: Path, cookie: str | None = None) -> Path:
-    """
-    拉取 Overleaf 项目源码（含 .tex、.bib、矢量 PDF 和原始 PNG 图）：
-    1. 本地 .zip 或目录直接加载
-    2. Overleaf /project/<id> 优先通过 Session Cookie 下载 zip，其次尝试 Overleaf Git
-    3. Overleaf /read/<token> 尝试通过页面获取项目 zip
-    """
     local_path = Path(source).expanduser()
     if local_path.exists():
         if local_path.is_dir():
             return local_path.resolve()
         if local_path.suffix.lower() == ".zip":
             return _extract_zip(local_path, dest)
+        if local_path.suffix.lower() == ".pdf":
+            return fetch_pdf(str(local_path), dest)
 
     cfg = load_user_config()
     ol_cookie = (
@@ -92,10 +124,10 @@ def fetch_overleaf(source: str, dest: Path, cookie: str | None = None) -> Path:
     kind, ident = _parse_overleaf_url(source)
     if not kind or not ident:
         raise FetchError(
-            f"无法识别 Overleaf 来源: {source}。请提供 Overleaf 链接、本地 .zip 或源码目录。"
+            f"无法识别 Overleaf 来源: {source}。请提供 Overleaf 链接、本地 .zip、.pdf 或源码目录。"
         )
 
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; paper-audit/0.1)"}
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; paper-audit/0.3)"}
     if ol_cookie:
         headers["Cookie"] = (
             ol_cookie if "=" in ol_cookie else f"overleaf_session2={ol_cookie}"
@@ -104,7 +136,6 @@ def fetch_overleaf(source: str, dest: Path, cookie: str | None = None) -> Path:
     zip_file = dest.parent / "overleaf_source.zip"
     dest.mkdir(parents=True, exist_ok=True)
 
-    # 策略 A: 通过 Overleaf Project Download ZIP 接口直接拉取
     if kind == "project" and ol_cookie:
         dl_url = f"https://www.overleaf.com/project/{ident}/download/zip"
         with httpx.Client(follow_redirects=True, timeout=60.0) as client:
@@ -113,7 +144,6 @@ def fetch_overleaf(source: str, dest: Path, cookie: str | None = None) -> Path:
                 zip_file.write_bytes(resp.content)
                 return _extract_zip(zip_file, dest)
 
-    # 策略 B: 通过 Overleaf Git 协议拉取
     if kind == "project" and shutil.which("git"):
         git_url = (
             f"https://git:{ol_git_token}@git.overleaf.com/{ident}"
@@ -129,7 +159,6 @@ def fetch_overleaf(source: str, dest: Path, cookie: str | None = None) -> Path:
         if res.returncode == 0:
             return dest
 
-    # 策略 C: 尝试从 Read-only 分享链接拉取
     if kind == "read":
         with httpx.Client(follow_redirects=True, timeout=45.0) as client:
             resp = client.get(source, headers=headers)

@@ -1,104 +1,52 @@
-# paper-audit
+# paper-audit (v0.3.1)
 
 面向计算机顶会（ICLR / NeurIPS / ICML / KDD / WWW 等）的**投稿前数据真实性与一致性自检工具**。
 
-针对双输入场景设计：只需提供 **Overleaf 链接（或源码 `.zip`）** + **GitHub 仓库链接**，即可由本地确定性取证引擎与任意 AI Agent（WorkBuddy / Claude Code / Cursor 等）协同完成全自动体检。
+在完整吸收 ETH Zurich SRI Lab 对 ICLR 2027 全部 65 篇实锤异常论文的取证范式基础上，进一步补齐了**无种子依赖的统计/几何硬核取证**与**白盒源码/LaTeX/Excel/跨库查重能力**。
 
-## 核心能力
+## v0.3.1：纯 PDF 表格取证（把「靠纪律」变成「靠代码」）
 
-1. **矢量 PDF 与 TikZ 伪随机数取证 (`vector_prng`)**
-   - 直接解析 PDF 矢量路径与 PGFPlots `\addplot` 精确坐标，通过正交多项式子空间投影扣除平滑趋势（同时支持一阶差分检测 `cumsum` 随机游走），与高频 NumPy/Python PRNG 种子流比对，拦截 AI 生成占位图。
-   - 自动验算“粗均值线 vs. 多条细单次运行线”算术一致性，以及曲线尾部异常 `np.linspace` 直线段。
-2. **PNG/JPG 位图与 Excel 源文件取证 (`raster_image`)**
-   - 检查图片元数据中的后期修图软件痕迹（Photoshop / GIMP 等）。
-   - 64-bit 感知哈希跨图比对，自动识别直接复用、水平/垂直镜像翻转与 180° 旋转复用。
-   - 扫描 `.xlsx` 单元格公式，精准拦截 `=RAND()` 随机公式及硬编码加减乘除推演公式（如 `=B2+0.3`）。
-3. **CS-Aware 防误报表格取证 (`table_forensics`)**
-   - **离散网格感知**：对 `Acc / Recall / Hit@K / F1` 等有界离散比例指标，绝不误报因测试集规模 $N$ 与种子数 $M$ 导致的 `0/5` 尾数聚集；反而自动推断列内离散网格，揪出孤立打破网格的手改数字（并支持通过 `.paperaudit.yml` 指定已知测试集样本量开启精确 GRIM 检验）。
-   - **区块级有序尾数碰撞**：避免生日悖论噪音，仅在跨行连续 $\ge 4$ 列出现“整数位不同但末两位小数完全一致”或“恒定常量偏移”时触发高危红灯。
-   - **表内与跨表对账**：自动重算 `Avg/Mean` 列、核验 `\textbf{}` 最优性、验算 `P/R/F1` 代数闭环、比对主表与消融表同名方法数值，并扫描 `.tex` 注释中的 `placeholder / fake / todo` 残留。
-4. **代码仓库 AST 与 Notebook 残余取证 (`repo_ast`)**
-   - 静态扫描绘图脚本中的随机数调用与超长硬编码数组（概念示意图可在文件头标注 `# @schematic` 豁免）。
-   - 自动提取散落在 `.ipynb` 输出单元格中的真实评测指标，供人工或 Agent 核对。
-5. **参考文献幻觉核验 (`bib_verifier`)**
-   - 调用 OpenAlex / Crossref 公开接口核验 `.bib` 标题真实性（仅发送标题，绝不上传正文；支持 `--offline` 彻底断网运行）。
+此前 `check --pdf` 只跑矢量曲线/散点/误差带取证，结果表的 8 类数值一致性检测仅在提供 Overleaf/LaTeX 源码时触发，导致「只给 PDF 就只分析图」。v0.3.1 修掉这一结构性缺口：
 
----
+- 新增 `analyzers/pdf_table_forensics.py`：用 PyMuPDF `page.find_tables()` 提取纯 PDF 结果表，自动展开多行 cell、识别表头、兼容 `71.2±2.6%`、`0.891 [0.848, 0.927]`、`1.5×` 等写法，转成与 LaTeX 路径相同的 `ParsedTable`。
+- 复用既有 8 类表内取证：Avg/Mean 算术、加粗非极值、GRIM 离散可行性、离散比例 0/5 与偶数网格孤立值、连续指标末位卡方、P/R/F1 代数闭合、跨行小数尾数碰撞、跨行常量差值。
+- JSON 新增 `stats.pdf_tables_checked`，Markdown/HTML 总览显式报告「纯 PDF 表格取证」覆盖数；告警统一标 `pdf_table_forensics` 与「需视觉复核」。
+- **有意不跑跨表一致性**：PDF 表头语义不稳、同一方法在主表/附录不同设置下数值本就不同，实测 TRIAGE PDF 会产生 13 条全假 HIGH。
+- 门槛：仅纳入「≥2 数据行 × ≥2 数值列」的表，避免把附录参数表当结果表。
+- 回归测试 18 项（原 14 + 新增 4，含 CLI 端到端）。
 
-## 快速安装与使用
+## v0.3.0 核心升级一览
 
-### 1. 本机安装（推荐 `uv`）
+1. **四阶段 FFT 伪随机数取证引擎（覆盖 ETH 全部 Random Numbers 变体）**
+   - 种子库涵盖 NumPy `RandomState`、`default_rng` 与 Python 原生 `random.Random`（72 个高频种子，流长 `4096`）。
+   - 新增 **指数包络白化**（`res / exp(a*t)`）：精准抓出衰减噪声型假曲线（如 IBEC-MVC 的 `exp(-t/tau)*randn`）。
+   - 扩展 **逆 EMA / AR(1) 白化**（$\alpha \in \{1.0, 0.9, 0.85, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2\}$）与 **滑动平均/高斯平滑 PRNG 卷积库**（抓出 Agent-Reflex、BRIDGE、ENGRAM）。
+   - 多窗口尾段 `np.linspace` 检测（15% / 25% / 35% 尾段）。
+2. **PDF 矢量散点图取证（覆盖 AIS-Bench / TRIAGE）**
+   - 自动提取 PDF 矢量圆点/标记序列：
+     - **跨系列共享 X 轴异常检测**（零种子依赖，直接拦截不同方法散点共用相同 X 坐标）。
+     - **散点 PRNG 爆破**：同时检测均匀 `rand`、正态 `randn` 以及 `log(y)` 对数变换后的 **`lognormal` 分布**。
+3. **误差阴影带取证（覆盖 GreenVNF 恒定方差带）**
+   - 直接解析 `plt.fill_between` 生成的闭合填充多边形，自动计算每点半宽并拦截“全曲线恒定不变的假 `±std` 阴影带”（零种子依赖）。
+4. **篇内 & 跨论文曲线复刻/线性缩放查重（覆盖 Copied Curves / Duplicated Submissions）**
+   - 篇内自动计算所有跨图/跨色矢量曲线的去趋势残差相关性矩阵（对任意线性缩放 $a \cdot y + b$ 如乘以 `13/11` 完全不变）。
+   - 新增 `paper-audit corpus-scan <pdf_dir>`：对整个 PDF 文件夹建立矢量曲线指纹库，自动揪出跨论文曲线抄袭与兄弟投稿。
+5. **一键 ETH ICLR 2027 实锤集拉取与对比评测 (`paper-audit benchmark-eth`)**
+   - 自动从 ETH SRI Lab 博客解析全部实锤论文清单 → 经 OpenReview API 批量下载 PDF 并可选打包为 `.zip` → 自动逐篇运行 `paper-audit` + 跨库扫描 → 生成与 ETH 结论逐篇对照的 Markdown/HTML 评测报告。
+
+## 快速上手
 
 ```bash
-unzip paper-audit.zip
+unzip paper-audit-v0.3.zip
 cd paper-audit
+uv tool install --force -e .
 
-# 以全局命令行工具安装（可编辑模式）
-uv tool install -e .
+# 1. 审计单篇 PDF 或 OpenReview 链接
+paper-audit check --pdf "https://openreview.net/forum?id=pIJ0FMoWhq" --html report.html
 
-# 或使用常规 pip 安装
-pip install -e .
-```
+# 2. 一键下载 ETH 博客全部实锤 ICLR 2027 PDF、打包 zip 并输出对比评测报告
+paper-audit benchmark-eth --out-dir ./eth_iclr2027_pdfs --zip ./eth_iclr2027_pdfs.zip --report ./eth_vs_paperaudit.md
 
-### 2. 一次性初始化（约 1 分钟）
-
-```bash
-# 登录 GitHub CLI（用于无感拉取私有仓库）
-gh auth login
-
-# 运行向导（可选填 Overleaf Session Cookie 或 Git Token；跳过也支持直接拖入 Overleaf .zip）
-paper-audit init
-```
-
-### 3. 命令行直接体检
-
-```bash
-# 导师审阅模式（输出 Markdown + 可打印 HTML 报告）
-paper-audit check \
-  --overleaf "https://www.overleaf.com/project/xxxxxxxx" \
-  --github "https://github.com/student/paper-repo" \
-  --role advisor \
-  --out report.md \
-  --html report.html
-
-# 学生投稿前自检模式（使用 Overleaf 导出的 zip + 当前本地代码目录）
-paper-audit check \
-  --overleaf ./overleaf_source.zip \
-  --github . \
-  --role student
-```
-
-### 4. 接入 AI Agent（WorkBuddy / Claude Code / Cursor）
-
-将项目内的 `skills/paper-audit/` 文件夹复制到你的 Agent 技能目录（例如 `~/.claude/skills/paper-audit/` 或 WorkBuddy 本地 skills 目录）。
-
-随后在对话框中只需直接粘贴两个链接：
-
-> “帮我用 paper-audit 审查这篇投稿：
-> Overleaf: `https://www.overleaf.com/project/xxxxxx`
-> GitHub: `https://github.com/student/paper-repo`”
-
----
-
-## 一键推送到你的 GitHub（供实验室与同行 `uvx` 复用）
-
-```bash
-cd paper-audit
-bash scripts/push_to_github.sh roma-ai-lab/paper-audit
-```
-
-推送成功后，课题组学生或其他老师无需下载源码，一行命令即可免安装运行：
-
-```bash
-uvx --from git+https://github.com/roma-ai-lab/paper-audit paper-audit check \
-  --overleaf ./submission.zip \
-  --github . \
-  --role student
-```
-
-## 运行单元测试
-
-```bash
-pip install -e ".[dev]"
-pytest -v
+# 3. 跨论文批量扫描（检测跨论文复制曲线 / 兄弟投稿）
+paper-audit corpus-scan ./eth_iclr2027_pdfs --out ./corpus_report.md
 ```

@@ -15,7 +15,6 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def _dhash(img: Image.Image, hash_size: int = 8) -> np.ndarray:
-    """计算 64-bit 差分感知哈希。"""
     gray = img.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.LANCZOS)
     pixels = np.asarray(gray, dtype=np.int16)
     return (pixels[:, 1:] > pixels[:, :-1]).flatten()
@@ -43,11 +42,6 @@ def _extract_software_tag(img: Image.Image) -> str:
 def analyze_raster_images(
     workspace: Path, cfg: ProjectConfig | None = None
 ) -> tuple[list[Finding], list[str]]:
-    """
-    检测 PNG/JPG/WebP 图片的：
-    1. 后期修图软件元数据（如 Photoshop / GIMP）
-    2. 跨图重复、水平/垂直翻转、180度旋转复用
-    """
     cfg = cfg or ProjectConfig()
     findings: list[Finding] = []
     image_paths = sorted(
@@ -118,11 +112,6 @@ def analyze_raster_images(
 def analyze_excel_files(
     workspace: Path, cfg: ProjectConfig | None = None
 ) -> tuple[list[Finding], int]:
-    """
-    扫描工作区与仓库中所有 .xlsx 文件：
-    1. 拦截 =RAND() / =RANDBETWEEN() / =RANDARRAY() 等随机造假公式
-    2. 拦截非聚合型的硬编码加减乘除推演公式（如 =B2+0.3, =C3*1.05）
-    """
     cfg = cfg or ProjectConfig()
     findings: list[Finding] = []
     xlsx_files = [

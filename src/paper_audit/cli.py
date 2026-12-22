@@ -7,16 +7,20 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import __version__
 from .analyzers import (
     analyze_bib_files,
+    analyze_corpus_pdfs,
     analyze_excel_files,
     analyze_latex_tables,
+    analyze_pdf_tables,
     analyze_raster_images,
     analyze_repo,
     analyze_vector_pdfs_and_tikz,
 )
 from .config import USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
-from .fetchers import FetchError, fetch_github, fetch_overleaf
+from .eth_benchmark import run_eth_benchmark
+from .fetchers import FetchError, fetch_github, fetch_overleaf, fetch_pdf
 from .models import AuditSummary
 from .report import render_html, render_markdown
 
@@ -43,8 +47,8 @@ def cmd_init(_args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    if not args.overleaf and not args.github:
-        print("错误: 至少需要提供 --overleaf 或 --github 之一。", file=sys.stderr)
+    if not args.pdf and not args.overleaf and not args.github:
+        print("错误: 至少需要提供 --pdf、--overleaf 或 --github 之一。", file=sys.stderr)
         return 2
 
     workdir = (
@@ -53,13 +57,21 @@ def cmd_check(args: argparse.Namespace) -> int:
         else Path(tempfile.mkdtemp(prefix="paper_audit_"))
     )
     workdir.mkdir(parents=True, exist_ok=True)
-    summary = AuditSummary(overleaf_source=args.overleaf, github_source=args.github)
+    summary = AuditSummary(
+        pdf_source=args.pdf,
+        overleaf_source=args.overleaf,
+        github_source=args.github,
+    )
 
     try:
+        pdf_dir: Path | None = None
         ol_dir: Path | None = None
         gh_dir: Path | None = None
         cfg_dirs: list[Path] = []
 
+        if args.pdf:
+            pdf_dir = fetch_pdf(args.pdf, workdir / "pdf")
+            cfg_dirs.append(pdf_dir)
         if args.overleaf:
             ol_dir = fetch_overleaf(args.overleaf, workdir / "paper")
             cfg_dirs.append(ol_dir)
@@ -70,14 +82,28 @@ def cmd_check(args: argparse.Namespace) -> int:
         explicit_cfg = Path(args.config).expanduser().resolve() if args.config else None
         proj_cfg = load_project_config(cfg_dirs, explicit_file=explicit_cfg)
 
+        if pdf_dir:
+            f_vec, pdf_cnt, c_cnt, s_cnt, b_cnt = analyze_vector_pdfs_and_tikz(pdf_dir, cfg=proj_cfg)
+            f_pdf_tab, pdf_tab_cnt = analyze_pdf_tables(pdf_dir, cfg=proj_cfg)
+            summary.pdf_files += pdf_cnt
+            summary.vector_curves_extracted += c_cnt
+            summary.scatter_groups_extracted += s_cnt
+            summary.error_bands_extracted += b_cnt
+            summary.pdf_tables_checked += pdf_tab_cnt
+            summary.tables_checked += pdf_tab_cnt
+            summary.findings.extend(f_vec + f_pdf_tab)
+
         if ol_dir:
-            f_vec, pdf_cnt = analyze_vector_pdfs_and_tikz(ol_dir, cfg=proj_cfg)
+            f_vec, pdf_cnt, c_cnt, s_cnt, b_cnt = analyze_vector_pdfs_and_tikz(ol_dir, cfg=proj_cfg)
             f_img, img_list = analyze_raster_images(ol_dir, cfg=proj_cfg)
             f_xls, xls_cnt = analyze_excel_files(ol_dir, cfg=proj_cfg)
             f_tab, tex_cnt, tab_cnt = analyze_latex_tables(ol_dir, cfg=proj_cfg)
             f_bib, bib_cnt = analyze_bib_files(ol_dir, offline=args.offline)
 
             summary.pdf_files += pdf_cnt
+            summary.vector_curves_extracted += c_cnt
+            summary.scatter_groups_extracted += s_cnt
+            summary.error_bands_extracted += b_cnt
             summary.tex_files += tex_cnt
             summary.tables_checked += tab_cnt
             summary.bib_entries_checked += bib_cnt
@@ -122,17 +148,58 @@ def cmd_check(args: argparse.Namespace) -> int:
             shutil.rmtree(workdir, ignore_errors=True)
 
 
+def cmd_corpus_scan(args: argparse.Namespace) -> int:
+    pdf_dir = Path(args.dir).expanduser().resolve()
+    if not pdf_dir.exists():
+        print(f"错误: 目录不存在: {pdf_dir}", file=sys.stderr)
+        return 2
+    findings = analyze_corpus_pdfs(pdf_dir, threshold=args.threshold)
+    lines = [
+        f"# 🔍 跨论文 PDF 曲线复刻与兄弟投稿扫描报告 (`{pdf_dir}`)",
+        "",
+        f"- **命中异常论文对**: `{len(findings)}` 对（相关性阈值 `r >= {args.threshold}`）",
+        "",
+    ]
+    for i, f in enumerate(findings, start=1):
+        lines.append(f"{i}. **🔴 {f.title}**")
+        lines.append(f"   - **证据**: {f.evidence}")
+        lines.append(f"   - **建议**: {f.suggestion}")
+    if not findings:
+        lines.append("- 未检测到跨论文矢量曲线复制或缩放抄袭。")
+    md = "\n".join(lines)
+    if args.out:
+        Path(args.out).write_text(md, encoding="utf-8")
+    else:
+        print(md)
+    return 0
+
+
+def cmd_benchmark_eth(args: argparse.Namespace) -> int:
+    run_eth_benchmark(
+        out_dir=Path(args.out_dir).expanduser().resolve(),
+        zip_out=Path(args.zip).expanduser().resolve() if args.zip else None,
+        report_md=Path(args.report).expanduser().resolve() if args.report else None,
+        report_html=Path(args.html).expanduser().resolve() if args.html else None,
+        report_json=Path(args.json).expanduser().resolve() if args.json else None,
+        max_papers=args.max_papers,
+        skip_download=args.skip_download,
+    )
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="paper-audit", description="CS 论文投稿前数据真实性与一致性自检工具"
     )
+    parser.add_argument("--version", action="version", version=f"paper-audit {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init", help="一次性引导配置 gh 与可选 Overleaf 凭据")
     p_init.set_defaults(func=cmd_init)
 
-    p_chk = sub.add_parser("check", help="对 Overleaf 论文与 GitHub 仓库执行系统性体检")
-    p_chk.add_argument("--overleaf", help="Overleaf 链接、本地 .zip 或源码目录")
+    p_chk = sub.add_parser("check", help="对 PDF / Overleaf 论文与 GitHub 仓库执行系统性体检")
+    p_chk.add_argument("--pdf", help="单篇投稿 PDF 路径、OpenReview 链接或 arXiv 链接")
+    p_chk.add_argument("--overleaf", help="Overleaf 链接、本地 .zip、.pdf 或源码目录")
     p_chk.add_argument("--github", help="GitHub 仓库 URL 或本地代码目录")
     p_chk.add_argument("--role", choices=["advisor", "student"], default="advisor", help="报告视角")
     p_chk.add_argument("--config", help="指定 .paperaudit.yml 白名单配置文件")
@@ -143,6 +210,22 @@ def main() -> None:
     p_chk.add_argument("--keep-temp", action="store_true", help="检查后保留临时目录")
     p_chk.add_argument("--offline", action="store_true", help="离线模式（跳过联网核验 .bib）")
     p_chk.set_defaults(func=cmd_check)
+
+    p_corp = sub.add_parser("corpus-scan", help="跨论文 PDF 语料库曲线复刻与兄弟投稿扫描")
+    p_corp.add_argument("dir", help="包含多篇 PDF 的本地目录")
+    p_corp.add_argument("--threshold", type=float, default=0.97, help="去趋势残差相关系数阈值")
+    p_corp.add_argument("--out", help="输出 Markdown 报告路径")
+    p_corp.set_defaults(func=cmd_corpus_scan)
+
+    p_eth = sub.add_parser("benchmark-eth", help="一键下载 ETH ICLR 2027 实锤论文 PDF 并对比评测")
+    p_eth.add_argument("--out-dir", default="./eth_iclr2027_pdfs", help="PDF 下载目录")
+    p_eth.add_argument("--zip", help="将全部下载的 PDF 打包为指定 .zip 路径")
+    p_eth.add_argument("--report", help="输出对比评测 Markdown 报告路径")
+    p_eth.add_argument("--html", help="输出对比评测 HTML 报告路径")
+    p_eth.add_argument("--json", help="输出结构化对比结果 JSON")
+    p_eth.add_argument("--max-papers", type=int, help="可选：仅评测前 N 篇用于快速试跑")
+    p_eth.add_argument("--skip-download", action="store_true", help="跳过下载，仅评测 --out-dir 中已有 PDF")
+    p_eth.set_defaults(func=cmd_benchmark_eth)
 
     args = parser.parse_args()
     sys.exit(args.func(args))

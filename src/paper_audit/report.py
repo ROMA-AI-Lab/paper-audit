@@ -26,13 +26,23 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
         title,
         "",
         "## 一、扫描总览",
-        f"- **Overleaf / 论文源**: `{summary.overleaf_source or '未提供'}`",
+        f"- **PDF 论文源**: `{summary.pdf_source or '未提供'}`",
+        f"- **Overleaf / 源码源**: `{summary.overleaf_source or '未提供'}`",
         f"- **GitHub / 代码源**: `{summary.github_source or '未提供'}`",
         (
-            f"- **覆盖范围**: `.tex` {summary.tex_files} 个 | 矢量 `.pdf` {summary.pdf_files} 个 | "
-            f"位图 {len(summary.image_files)} 张 | `.xlsx` {summary.excel_files} 个 | "
-            f"LaTeX 表格 {summary.tables_checked} 张 | 参考文献 {summary.bib_entries_checked} 篇 | "
-            f"Python 文件 {summary.py_files_checked} 个"
+            f"- **矢量基元提取**: `.pdf` {summary.pdf_files} 个 | "
+            f"**曲线 {summary.vector_curves_extracted} 条** | "
+            f"**散点组 {summary.scatter_groups_extracted} 组** | "
+            f"**误差阴影带 {summary.error_bands_extracted} 条**"
+        ),
+        (
+            f"- **源码与表格覆盖**: `.tex` {summary.tex_files} 个 | 位图 {len(summary.image_files)} 张 | "
+            f"`.xlsx` {summary.excel_files} 个 | 数值表格 {summary.tables_checked} 张（LaTeX + PDF） | "
+            f"参考文献 {summary.bib_entries_checked} 篇 | Python 文件 {summary.py_files_checked} 个"
+        ),
+        (
+            f"- **纯 PDF 表格取证**: `find_tables()` 提取数值表 {summary.pdf_tables_checked} 张 "
+            f"（自动执行 8 类内部一致性 + 跨表一致性检测，告警需视觉复核）"
         ),
         f"- **风险汇总**: 🔴 高危 `{len(highs)}` 项 | 🟡 待核实 `{len(meds)}` 项 | 🟠/🟢 提示 `{len(lows)}` 项",
         "",
@@ -67,7 +77,6 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
 
 
 def render_html(summary: AuditSummary, role: str = "advisor") -> str:
-    """生成干净、简约白底风格的可打印单文件 HTML 体检报告。"""
     title = (
         "论文投稿前诚信与一致性体检报告（导师审阅版）"
         if role == "advisor"
@@ -119,9 +128,11 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
 </head>
 <body>
   <h1>{html.escape(title)}</h1>
-  <p class="meta"><b>Overleaf / 论文源：</b><code>{html.escape(summary.overleaf_source or "未提供")}</code><br/>
+  <p class="meta"><b>PDF 论文源：</b><code>{html.escape(summary.pdf_source or "未提供")}</code><br/>
+  <b>Overleaf / 源码源：</b><code>{html.escape(summary.overleaf_source or "未提供")}</code><br/>
   <b>GitHub / 代码源：</b><code>{html.escape(summary.github_source or "未提供")}</code><br/>
-  <b>扫描统计：</b>.tex {summary.tex_files} | 矢量 .pdf {summary.pdf_files} | 位图 {len(summary.image_files)} | .xlsx {summary.excel_files} | 表格 {summary.tables_checked} | 文献 {summary.bib_entries_checked} | .py {summary.py_files_checked}</p>
+  <b>矢量提取统计：</b>.pdf {summary.pdf_files}（曲线 {summary.vector_curves_extracted} | 散点组 {summary.scatter_groups_extracted} | 误差带 {summary.error_bands_extracted}）<br/>
+  <b>纯 PDF 表格取证：</b>find_tables() 数值表 {summary.pdf_tables_checked} 张（数值表格合计 {summary.tables_checked} 张）</p>
   <div class="stats">
     <div class="stat-box"><div class="stat-num high-num">{len(highs)}</div><div>高危红灯 (HIGH)</div></div>
     <div class="stat-box"><div class="stat-num med-num">{len(meds)}</div><div>待核实项 (MEDIUM)</div></div>

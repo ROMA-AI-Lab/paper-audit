@@ -1,18 +1,14 @@
 # 项目级白名单与领域先验配置（复制到论文或代码根目录并重命名为 .paperaudit.yml）
 
-# 明确声明为概念示意图/架构图的文件（跳过 PRNG 与修图软件告警）
 schematic_files:
   - figures/framework.pdf
   - figures/overview.png
   - figures/schematic/
 
-# 忽略扫描的路径前缀
 ignore_paths:
   - legacy/
   - archive/
 
-# [可选] 已知测试集样本量 N（用于开启精确的 GRIM 离散可行性检验）
-# 键名匹配表格列名（忽略大小写），值为测试集样本数 * 重复种子数（或单个测试集 N）
 dataset_sample_sizes:
   cora: 1000
   citeseer: 1000
