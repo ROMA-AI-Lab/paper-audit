@@ -103,6 +103,53 @@ class FastPRNGBank:
             return (self.names[s_idx], best_r, int(offset))
         return None
 
+    def match_topk(self, y: np.ndarray, deg: int, k: int = 8) -> list[tuple[str, float, int]]:
+        """返回 top-k 个 (stream_name, 相关系数, offset)，用于「seed 区分度」检验。
+
+        与 match 相同的去趋势相关计算，但返回前 k 名而非仅最高一名。
+        这是「正确 seed vs 错误 seed 数量级断层」检测（ETH 核心信号）的地基：
+        真实数据对任意 seed 都无显著区分；而伪造数据对正确 seed 的 r 会明显领先次优 seed。
+        """
+        m = len(y)
+        if m < 15 or m > self.L:
+            return []
+        x = np.linspace(-1.0, 1.0, m)
+        vander = np.vander(x, N=min(deg + 1, m - 2))
+        q, _ = np.linalg.qr(vander)
+        y_proj = y - q @ (q.T @ y)
+        yn = float(np.linalg.norm(y_proj))
+        if yn < 1e-8:
+            return []
+        y_unit = y_proj / yn
+
+        num = np.abs(self._xcorr_batch(y_unit))
+        win_sq = self.csq[:, m:] - self.csq[:, : self.L - m + 1]
+        proj_sq = np.zeros_like(win_sq)
+        for d in range(q.shape[1]):
+            c_d = self._xcorr_batch(q[:, d])
+            proj_sq += c_d * c_d
+        denom_sq = np.maximum(win_sq - proj_sq, 0.0)
+        valid = denom_sq > 1e-12
+        corrs = np.zeros_like(num)
+        corrs[valid] = num[valid] / np.sqrt(denom_sq[valid])
+
+        flat = corrs.ravel()
+        # 取 top-k（排除同一 seed 的相邻 offset 重复计名）
+        top_idx = np.argsort(flat)[::-1]
+        out: list[tuple[str, float, int]] = []
+        seen_names: set[str] = set()
+        for fi in top_idx:
+            s_idx, off = divmod(int(fi), corrs.shape[1])
+            name = self.names[s_idx]
+            base = name.split("[")[0]  # 去掉 MA/Gauss 平滑后缀，同一 seed 只算一次
+            if base in seen_names:
+                continue
+            seen_names.add(base)
+            out.append((name, float(flat[fi]), int(off)))
+            if len(out) >= k:
+                break
+        return out
+
 
 _CACHED_BANKS: tuple[FastPRNGBank, FastPRNGBank] | None = None
 
@@ -236,6 +283,17 @@ def match_prng_curve(
                 tag = "cumsum" if alpha == 1.0 else f"EMA-{alpha}"
                 return (f"{m[0]} ({tag})", m[1], m[2])
 
+    # Stage 3b（新增）: 二阶差分白化（还原 double-cumsum / running-sum 噪声）
+    # ETH ENGRAM 案例：piecewise-linear trend + 0.05 * running-sum(seed stream)
+    # 即二阶差分会还原出底层白噪声（实测 bkwlR0ND2g 二阶差分 r=0.9933）
+    if n >= 22 and not is_trend_free_diff:
+        d2 = np.diff(y, n=2)
+        if len(d2) >= 15:
+            t_d2 = 0.92 if len(d2) >= 30 else 0.95
+            m = raw_bank.match(d2, deg=0, threshold=t_d2)
+            if m:
+                return (f"{m[0]} (2nd-diff/double-cumsum)", m[1], m[2])
+
     # Stage 4: 卷积平滑库
     thresh_smooth = 0.955 if n >= 40 else 0.975
     m = smooth_bank.match(y, deg=deg, threshold=thresh_smooth)
@@ -245,6 +303,19 @@ def match_prng_curve(
         m = smooth_bank.match(y, deg=5, threshold=0.96)
         if m:
             return m
+
+    # Stage 5（新增）: 「弱匹配 + 高区分度」兜底 —— ETH 核心信号
+    # 当曲线经过额外平滑/变换导致最高相关未达主阈值（0.92），但
+    # 「最优 seed 明显领先次优 seed」（gap 显著），仍判为疑似伪造。
+    # 真实数据对任意 seed 的 r 都在同一噪声水平、无区分度；
+    # 而伪造数据对正确 seed 的 r 会形成一个孤立尖峰。
+    top = raw_bank.match_topk(y, deg=deg, k=5)
+    if len(top) >= 2:
+        r1, r2 = top[0][1], top[1][1]
+        gap = r1 - r2
+        # 弱阈值 + 强区分度：top1 至少 0.78，且比 top2 领先 >= 0.05
+        if r1 >= 0.78 and gap >= 0.05:
+            return (f"{top[0][0]} (weak-discriminative r1={r1:.3f} gap={gap:.3f})", r1, top[0][2])
 
     return None
 
@@ -831,6 +902,13 @@ def analyze_vector_pdfs_and_tikz(
         findings.extend(analyze_shaded_bands(rel, bands))
         # 4. 篇内跨图/跨方法曲线复刻与线性缩放检测
         findings.extend(analyze_intra_paper_copies(rel, curves))
+        # 4b. PDF 内嵌位图取证（覆盖纯位图论文：位图重复复用 + 曲线异常平滑）
+        try:
+            from .pdf_bitmap_forensics import analyze_pdf_bitmaps
+
+            findings.extend(analyze_pdf_bitmaps(pdf_path, cfg))
+        except Exception:
+            pass
 
         # 5. 逐曲线 PRNG 与 linspace 尾段检测
         flagged_prng_pages: set[int] = set()
@@ -869,6 +947,20 @@ def analyze_vector_pdfs_and_tikz(
                         )
                     )
                     flagged_tail_pages.add(c.page_idx)
+
+        # 5b. 生成代码反解（ETH Random Numbers 核心信号：seed 数量级断层 / 圆参数 / 连续区块）
+        try:
+            from .generation_pattern import (
+                detect_consecutive_block_reuse,
+                detect_round_params,
+                detect_seed_order_gap,
+            )
+
+            findings.extend(detect_seed_order_gap(rel, curves, raw_bank))
+            findings.extend(detect_round_params(rel, curves))
+            findings.extend(detect_consecutive_block_reuse(rel, curves, raw_bank))
+        except Exception:
+            pass
 
     # 6. TikZ / PGFPlots 源码
     for tex_path in workspace.rglob("*.tex"):
@@ -956,5 +1048,13 @@ def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97) -> list[Finding]
                 suggestion="人工比对两篇论文对应页码图表，核实是否为未经引用的复制缩放（如乘常数系数）或双投。",
             )
         )
+
+    # 跨论文位图比对（补纯位图论文之间的复制，矢量指纹覆盖不到）
+    try:
+        from .pdf_bitmap_forensics import analyze_corpus_bitmaps
+
+        findings.extend(analyze_corpus_bitmaps(pdf_dir))
+    except Exception:
+        pass
 
     return findings

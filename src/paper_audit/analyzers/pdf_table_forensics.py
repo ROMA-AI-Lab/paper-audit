@@ -167,6 +167,7 @@ def analyze_pdf_tables(
         p for p in workspace.rglob("*.pdf")
         if not cfg.is_ignored(str(p.relative_to(workspace)))
     )
+    all_tables: list[ParsedTable] = []
 
     for pdf_path in pdfs:
         rel = str(pdf_path.relative_to(workspace))
@@ -191,12 +192,24 @@ def analyze_pdf_tables(
                     if tb is None:
                         continue
                     tables_cnt += 1
+                    all_tables.append(tb)
                     findings.extend(_check_table_internal(tb, cfg))
+
+    # 跨表聚合检测（复用 LaTeX 路径的险胜 + 分数操纵检测器）
+    # 注意：PDF find_tables 无粗体语义，is_bold 恒为 False，故 sweeping_win 的
+    # 「加粗行识别自身方法」会失效、只能靠 SELF_HINTS 名字匹配；score_manipulation
+    # 的 Avg 篡改/整数偏移/精确减 0.1 检测不依赖粗体，可直接复用。
+    from .score_manipulation import detect_score_manipulation
+
+    findings.extend(detect_score_manipulation(all_tables, cfg))
 
     tagged: list[Finding] = []
     for f in findings:
+        # 统一打 pdf_table_forensics 类别（保持本 analyzer 的类别契约），
+        # 具体检测器身份记在 extra["detector"]，供评测归类。
+        detector = f.category
         f.category = "pdf_table_forensics"
         f.evidence = "[PDF find_tables 自动提取，需视觉复核] " + f.evidence
-        f.extra = {**f.extra, "source": "pdf_find_tables"}
+        f.extra = {**f.extra, "source": "pdf_find_tables", "detector": detector}
         tagged.append(f)
     return tagged, tables_cnt

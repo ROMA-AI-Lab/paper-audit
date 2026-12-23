@@ -4,6 +4,16 @@
 
 在完整吸收 ETH Zurich SRI Lab 对 ICLR 2027 全部 65 篇实锤异常论文的取证范式基础上，进一步补齐了**无种子依赖的统计/几何硬核取证**与**白盒源码/LaTeX/Excel/跨库查重能力**。
 
+## v0.3.2：生成代码反解 + 外部真值库 + 文本图表一致性
+
+对齐 ETH 博客对「Random Numbers」「Manipulated Scores」实锤的核心方法，但不走「穷举 seed」的弯路，改为识别**语义指纹**与**纯内部算术验证**：
+
+- **生成代码反解**（`analyzers/generation_pattern.py`）：①seed 区分度「数量级断层」（正确 seed 残差比次优小 20x+，ETH 反复强调的「wrong seed is 10^6x worse」信号）；②圆参数检测（趋势参数取整，ETH 的 round numbers 信号）；③连续区块分配（同一 seed 流连续区块分给不同方法，BRIDGE/ENGRAM 手法）。
+- **外部真值库**（`analyzers/truth_fetcher.py`）：两层设计——静态精简索引 `baselines.json`（只存「实际对比过」的 baseline）+ 动态按需抓取器（baseline 不在索引时自动 OpenAlex/Crossref/arXiv 定位→下载→抽真值→对表）。解决「Manipulated Scores」需要外部真值的短板，但不囤积、不成为本地负担。
+- **文本↔图表一致性**（`analyzers/text_figure_consistency.py`）：代码抽「事实卡」+ 可插拔 LLM 判「语义矛盾」，默认离线只产事实卡，注入 llm_caller 后自动判矛盾。
+- **统计显著性检验**（`analyzers/statistical_forensics.py`）：Benford 首位数字卡方 + 末位数字分布异常，防「险胜」硬核版。
+- **跨论文位图比对**（`pdf_bitmap_forensics.analyze_corpus_bitmaps`）：补「纯位图论文之间复制同一张图」的 Copied Curves 第二缺口。
+
 ## v0.3.1：纯 PDF 表格取证（把「靠纪律」变成「靠代码」）
 
 此前 `check --pdf` 只跑矢量曲线/散点/误差带取证，结果表的 8 类数值一致性检测仅在提供 Overleaf/LaTeX 源码时触发，导致「只给 PDF 就只分析图」。v0.3.1 修掉这一结构性缺口：

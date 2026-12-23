@@ -16,6 +16,7 @@ from .analyzers import (
     analyze_pdf_tables,
     analyze_raster_images,
     analyze_repo,
+    analyze_text_figure_consistency,
     analyze_vector_pdfs_and_tikz,
 )
 from .config import USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
@@ -99,6 +100,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             f_xls, xls_cnt = analyze_excel_files(ol_dir, cfg=proj_cfg)
             f_tab, tex_cnt, tab_cnt = analyze_latex_tables(ol_dir, cfg=proj_cfg)
             f_bib, bib_cnt = analyze_bib_files(ol_dir, offline=args.offline)
+            f_tfc, tfc_cnt = analyze_text_figure_consistency(ol_dir, cfg=proj_cfg)
 
             summary.pdf_files += pdf_cnt
             summary.vector_curves_extracted += c_cnt
@@ -109,7 +111,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             summary.bib_entries_checked += bib_cnt
             summary.excel_files += xls_cnt
             summary.image_files.extend([f"paper/{p}" for p in img_list])
-            summary.findings.extend(f_vec + f_img + f_xls + f_tab + f_bib)
+            summary.findings.extend(f_vec + f_img + f_xls + f_tab + f_bib + f_tfc)
 
         if gh_dir:
             f_repo, py_cnt, nb_digests, key_files = analyze_repo(gh_dir, cfg=proj_cfg)

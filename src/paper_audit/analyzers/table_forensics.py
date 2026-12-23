@@ -450,4 +450,21 @@ def analyze_latex_tables(
             findings.extend(_check_table_internal(tb, cfg))
 
     findings.extend(_check_cross_table_consistency(all_tables))
+
+    # 全面险胜检测（跨表聚合，纯内部计算，抓「处处险胜所有基线」模式）
+    from .sweeping_win import detect_sweeping_win
+
+    findings.extend(detect_sweeping_win(all_tables, cfg))
+
+    # 分数操纵检测（纯内部算术：Avg 篡改 / 整数偏移 / 精确减 0.1，对标 ETH Manipulated Scores）
+    from .score_manipulation import detect_score_manipulation
+
+    findings.extend(detect_score_manipulation(all_tables, cfg))
+
+    # 统计显著性检验（Benford 首位数字 + 末位数字分布，防「险胜」硬核版）
+    from .statistical_forensics import detect_benford, detect_last_digit
+
+    findings.extend(detect_benford(all_tables))
+    findings.extend(detect_last_digit(all_tables))
+
     return findings, len(tex_files), len(all_tables)
