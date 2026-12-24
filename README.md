@@ -182,10 +182,56 @@ src/paper_audit/
 
 ## 🤖 Use with AI Agents
 
-`paper-audit` ships with a ready-to-use **Agent Skill** so autonomous coding and research agents (e.g., Claude Code, Cursor, OpenClaw, or custom lab agents) can automatically audit papers before submission:
+`paper-audit` ships with a ready-to-use **Agent Skill** so autonomous coding and research agents (e.g., Claude Code, Cursor, WorkBuddy, OpenClaw, or custom lab agents) can automatically audit papers before submission:
 
-- **Skill specification**: [`skills/paper-audit/SKILL.md`](skills/paper-audit/SKILL.md)
+- **Skill specification**: [`skills/paper-audit/SKILL.md`](skills/paper-audit/SKILL.md) — **strict by default** (see below)
 - **Deployment guide**: [`AGENT_DEPLOY.md`](AGENT_DEPLOY.md)
+
+### One-Prompt Setup (No GitHub Account, Fork, or Clone Needed)
+
+If you are not comfortable with GitHub, just paste the prompt below into your own AI agent. It will download the archive, install the CLI, install the skill into the agent's own skill directory, and verify the setup. Adapt shell commands to your OS if needed.
+
+<details open>
+<summary><strong>📋 Copy-paste prompt (English)</strong></summary>
+
+```text
+Install and configure `paper-audit` for me. Do not ask me to fork or clone anything — download the release archive directly and set yourself up to use it as a standing skill for every paper audit from now on.
+
+1. Download and extract the repository (no git/GitHub account needed):
+   curl -L https://github.com/ROMA-AI-Lab/paper-audit/archive/refs/heads/main.zip -o /tmp/paper-audit.zip && unzip -o /tmp/paper-audit.zip -d /tmp/paper-audit-src
+2. Install the CLI from the extracted `paper-audit-main` folder:
+   uv tool install --force /tmp/paper-audit-src/paper-audit-main
+   (if `uv` is unavailable, use `pip install /tmp/paper-audit-src/paper-audit-main`)
+   Then verify with `paper-audit --version`.
+3. Copy the bundled `skills/paper-audit/SKILL.md` into your own agent skills directory
+   (e.g. `~/.claude/skills/paper-audit/SKILL.md`, `~/.workbuddy/skills/paper-audit/SKILL.md`,
+   or your agent's equivalent), and follow it for every paper audit from now on.
+4. Adopt its default strict posture — "宁可错杀一千，绝不漏掉一个" (better to over-flag than to miss one):
+   report every suspicious point first; downgrade a finding only with reproducible evidence;
+   never skip coverage blocks when the engine extracts 0 curves or 0 tables.
+5. Report back the installed version, the skill file path, and the result of `paper-audit --help`.
+```
+
+</details>
+
+<details>
+<summary><strong>📋 中文版（直接粘贴给 Agent）</strong></summary>
+
+```text
+请帮我安装并配置 paper-audit，不需要我 fork 或用 git 操作 GitHub；装好后把它的技能设为常驻，以后每次审论文都按它执行。
+
+1. 直接下载并解压仓库压缩包：
+   curl -L https://github.com/ROMA-AI-Lab/paper-audit/archive/refs/heads/main.zip -o /tmp/paper-audit.zip && unzip -o /tmp/paper-audit.zip -d /tmp/paper-audit-src
+   （按你的操作系统调整命令）
+2. 从解压出的 paper-audit-main 目录安装 CLI：优先 `uv tool install --force /tmp/paper-audit-src/paper-audit-main`，没有 uv 就用 `pip install`，然后运行 `paper-audit --version` 验证。
+3. 把解压目录里的 skills/paper-audit/SKILL.md 复制到你自己的技能目录（如 ~/.claude/skills/paper-audit/SKILL.md、~/.workbuddy/skills/paper-audit/SKILL.md 或等价位置），以后每次审计论文都遵守它。
+4. 默认启用严格档「宁可错杀一千，绝不漏掉一个」：可疑点先报，判误报必须给可复现证据；引擎提取到 0 条曲线或 0 张表时不得跳过覆盖清单，要走视觉兜底与手工复算。
+5. 完成后回报版本号、技能文件路径和 `paper-audit --help` 的自检结果。
+```
+
+</details>
+
+> **Strict mode is portable, not personal.** The strict posture above is built into `skills/paper-audit/SKILL.md` itself — it does not depend on any author-specific assistant configuration, private database, or memory layer. Everyone who installs the skill gets the **same** default strict mode without adding any extra prompt. (The phrase "宁可错杀一千，绝不漏掉一个" is repeated in the setup prompt only as a belt-and-suspenders guard in case the agent fails to load the skill file.)
 
 ---
 
