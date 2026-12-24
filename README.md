@@ -127,13 +127,14 @@ paper-audit corpus-scan ./eth_iclr2027_pdfs --out ./corpus_report.md
 
 ### Honest Detection Rate (No Cherry-Picking)
 
-Evaluated on the ETH-flagged ICLR 2027 set with strict false-positive controls:
+Evaluated on all 65 submissions flagged by ETH SRI Lab with strict false-positive controls:
 
 | Fabrication Category | Recall |
 |---|---|
-| 🎲 Random Numbers | **85%** (33 / 39) |
-| 📊 Manipulated Scores | **100%** (1 / 1) |
-| 🔁 Duplicated / Copied | **57–61%** |
+| 🎲 Random Numbers | **86%** (30 / 35) |
+| 📊 Manipulated Scores | **100%** (4 / 4) |
+| 🔁 Copied Curves | **40%** (2 / 5) |
+| 📋 Duplicated Submissions | **57%** (12 / 21) |
 | **Overall Recall** | **74%** (48 / 65) |
 
 > ⚠️ **Why we report 74% instead of 78%:** Earlier thresholds reached 78% recall at the cost of noisy false positives. After tightening false-positive controls, true recall is **74%**. We'd rather under-claim than mislead — holding ourselves to the exact standard we ask of the papers this tool audits.

@@ -14,3 +14,12 @@ audit.json
 eth_iclr2027_pdfs/
 eth_iclr2027_pdfs.zip
 eth_vs_paperaudit_comparison.*
+
+# 内部打假基准、审计报告与敏感凭证（仅本地研究自用，禁止进公开仓库）
+benchmarks/eth-benchmark/
+reports/
+.or_cookies.json
+*.cookies.json
+*.pdf
+*.zip
+*.jsonl
