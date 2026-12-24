@@ -107,7 +107,7 @@ Aligned with the ETH SRI Lab's taxonomy of paper fabrication, `paper-audit` cove
 - 📈 **Bitmap Curve Reconstruction**: when a PDF has zero vector curves, the engine color-separates embedded bitmap plots, traces data points, and fits ideal functions (linear/quadratic/exp/log/sigmoid) in normalized space — flagging curves that are suspiciously perfect (rasterized placeholders); reconstructed point sequences are written to `bitmap_curves.json` for text↔figure cross-checks (no OCR/OpenCV dependency)
 - 📚 **Source-Paper Ground-Truth Diffing**: instead of a private truth index, the engine lists the baselines it identified in the paper, then — once you drop their source-paper PDFs into a directory (`--source-papers`) — extracts the source tables and diffs them per-cell against the reported numbers, flagging *"only-lowered"* baselines (the ETH HiKGR signature)
 - 🖼️ **Bitmap-Table Visual Fallback**: when result tables are embedded as bitmap slices so `find_tables` extracts nothing, the engine detects those pages (a table caption with no extractable numeric table, or unusually dense digits with no table structure) and renders them as high-res PNGs into `visual_forensics/`, listed in a dedicated report section
-- 👁️ **Vision-LLM Readback (`--vlm-cmd`)**: the rendered bitmap-table pages are read by the host agent's own built-in vision by default (WorkBuddy/Codex already run a vision model — zero API key, zero config). For full automation, `--vlm-cmd 'python3 my_vlm.py {image}'` plugs in any external vision model (`{image}` → PNG path, prompt on stdin, JSON on stdout); output lands in `vlm_review.json` as INFO auxiliary evidence only, never up/down-grading deterministic findings. See `ADVANCED.md` for plug-in scripts and model guidance
+- 👁️ **Vision-LLM Readback (`--vlm-cmd`)**: the rendered bitmap-table pages are read by the host agent's own built-in vision by default (WorkBuddy/Codex already run a vision model — zero API key, zero config). For full automation, `--vlm-cmd 'python3 my_vlm.py {image}'` plugs in any external vision model (`{image}` → PNG path, prompt on stdin, JSON on stdout); output lands in `vlm_review.json` as INFO auxiliary evidence only, never up/down-grading deterministic findings. See `examples/` for ready-to-copy plug-in scripts and `ADVANCED.md` for model guidance
 - 🔢 **Statistical Forensics**: Benford's law & last-digit distribution tests (thresholds configurable via `.paperaudit.yml`)
 - 💻 **Code & Artifact Forensics**: GitHub repository AST analysis, raster image checks, and Excel spreadsheet inspection
 - 📋 **Coverage, Review Status & Run Fingerprint**: every report states which analyzers ran/skipped and why, input SHA-256 hashes, effective thresholds, and supports `--review` to persist the *detect → review → downgrade evidence* chain; evidence directories are preserved by default (use `--cleanup` to move to trash)
@@ -205,7 +205,7 @@ paper-audit check --overleaf ./paper_src --llm-cmd 'python3 my_llm_judge.py'
 # Plug in your own vision LLM to read rendered bitmap-table pages ({image} → PNG path,
 # prompt on stdin, JSON on stdout; output is INFO auxiliary evidence only, never
 # up/down-grades deterministic findings). Default: the host agent reads the PNGs
-# with its own built-in vision — no API key needed. See ADVANCED.md for scripts.
+# with its own built-in vision — no API key needed. See examples/ and ADVANCED.md.
 paper-audit check --pdf paper.pdf --vlm-cmd 'python3 my_vlm.py {image}'
 
 # Opt into online baseline source-paper location (locates title/doi/venue/year; numeric truth values are entered manually into your private index)
@@ -225,7 +225,7 @@ paper-audit check --pdf paper.pdf --review review.json
 #   bitmap_local_diff_low: 0.08
 ```
 
-> **想接自己的大模型、全自动批量跑？** 见 [`ADVANCED.md`](ADVANCED.md)——默认宿主智能体自带视觉（零配置）、`--llm-cmd` 文本语义判断、`--vlm-cmd` 视觉读图、PaddleOCR-VL 提取层、阈值配置与选型参考。
+> **想发挥最强性能？** 见 [`ADVANCED.md`](ADVANCED.md)（如何发挥最强性能：输入源分层、联网核验、真值库、baseline 源论文、大模型注入、阈值与闭环、保密边界），示例脚本可直接复制 [`examples/`](examples/) 目录（`my_llm.py` / `my_vlm.py` / `run_audit.sh` / 阈值配置），不用照文档手敲。
 
 > **Boundary:** `paper-audit` is an **疑点生成器 (suspicion generator), not a fabrication detector**. 🔴 HIGH means *"requires written clarification from the authors"*, not *"fraud confirmed"*. A `0` extraction count or `0` alert never means "clean" — always read the coverage section and supplement with visual/manual checks (especially when result tables are embedded as bitmaps).
 

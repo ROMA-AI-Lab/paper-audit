@@ -1,0 +1,28 @@
+# paper-audit 阈值配置示例
+# 复制到论文/代码根目录并重命名为 `.paperaudit.yml`（或用 --config 指定此文件）。
+# 全部字段均可省略，省略即用引擎内置默认值（与下方注释一致）。
+
+thresholds:
+  # 引文标题相似度阈值（0~1，越高越严；低于此值判「标题不符」）
+  bib_title_similarity: 0.86
+
+  # 位图 dHash 汉明距离（整数，越小越严；单篇内近重复判定）
+  bitmap_dhash_hamming: 2.0
+
+  # 跨论文语料库位图 dHash 汉明距离（整数，越小越严）
+  bitmap_corpus_hamming: 8.0
+
+  # 位图高频能量占比上限（0~1，越小越「平滑」，越像解析函数/占位图）
+  bitmap_hf_ratio: 0.03
+
+  # 位图内部逐像素一致比例（0~1，越大越可疑）
+  bitmap_interior_identical: 0.01
+
+  # 位图局部差分 LOW 分级阈值（0~1，共享坐标轴同组子图据此降级）
+  bitmap_local_diff_low: 0.08
+
+  # Benford 定律卡方临界值（越大越宽松）
+  benford_chi2: 15.5
+
+  # 末位数字分布偏置阈值（0~1，越大越宽松）
+  last_digit_bias: 0.25

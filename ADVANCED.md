@@ -1,184 +1,117 @@
-# paper-audit 进阶升级指南
+# 如何发挥 paper-audit 的最强性能
 
-> 本文写给「想更深、想全自动、想接自己的大模型」的老师。**大多数老师不需要读本文**——默认路径零配置即可用，见第一节。
+> 面向想把审计做到最深的老师。**大多数老师不需要读本文**——默认路径零配置即可用。本文讲清楚「输入给什么、开哪些开关、接什么模型」，让同一套工具发挥出最强的取证能力。
 
-## 一句话总览
+---
 
-paper-audit 把「读图复核」分成了**三层能力**，按投入从低到高：
+## 先说结论：输入源越全越好，但有三层限定
 
-| 层级 | 怎么用 | 是否需要 API key | 适合谁 |
+「输入越全效果越好」**方向对**，但直接这么说会误导老师。准确表述是：
+
+1. **它是「分层解锁」，不是「堆数量」**。每一类输入解锁一类「只有它能做」的取证，缺哪一层那一类就永远做不到（见下节）。所以「越全」的本质是「解锁越深」，而不是「多传几个文件显得勤快」。
+2. **「全」必须指「每一源都完整」**。比如只给一个 `.tex` 却漏了 `figures/` 图片素材，位图取证照样落空；给了代码仓库却没有数据文件，数据泄漏也查不了。**残缺的源等于没给**。
+3. **全量输入 ≠ 全自动，也不替代人工，且有保密边界**。引擎能自动的是「确定性取证」；覆盖清单里 ③ 正文对账、⑥ 方法学、⑧ 理论自洽、⑨ 优化推导等，始终要 skill + 智能体 + 人工完成。输入给全了，是把「引擎自动能查的」和「人工能核对的素材」都备齐，不是「引擎替你全做完」。同时要守保密红线（见第七节）。
+
+---
+
+## 一、输入源分层：每一层解锁一类专属取证
+
+按「解锁深度」从浅到深四层。**做最强性能时，四层一起给全。**
+
+| 层 | 给什么 | 解锁的取证能力 | 缺它会漏掉什么 |
 |---|---|---|---|
-| **第 1 层（默认）** | 宿主智能体自带视觉读图 | 否 | 所有老师 |
-| **第 2 层（轻量）** | `--llm-cmd` 接文本大模型判正文↔表格矛盾 | 是 | 想加一层语义判断的老师 |
-| **第 3 层（重度）** | `--vlm-cmd` 接视觉大模型批量读位图表格 | 是 | 想全自动、可脚本化的老师 |
+| **L1** | 论文 PDF | 矢量曲线 PRNG 指纹、位图近重复/逐像素差分、PDF 表格提取、参考文献四元组核验、p 值理论下限、位图曲线重建、位图表格渲染兜底 | ——（最基础，必给） |
+| **L2** | LaTeX 源码 + `figures/` 全部图片素材 | 精确表格算术（GRIM/加总/跨表一致性）、`bib`↔`\cite` 全量比对、正文事实卡抽取、正文↔表格语义判断（`--llm-cmd`）、图文件的矢量取证（`.pdf`/`.svg`/`.tikz` vs 位图） | 只剩「黑盒 PDF 提取」的近似，做不到精确表格算术与全量引文比对 |
+| **L3** | 实验代码仓库 | AST 代码追踪、核心模块存在性、notebook 残留指标对账、Excel 原始数据取证、数据泄漏检测、复现命令生成 | 永远无法追溯随机种子与数据血缘 |
+| **L4** | 原始数据 + 绘图脚本 | **终极取证**：重跑复现、曲线逐点比对、真随机性核验 | 只能「疑点生成」，无法「实锤复现」 |
+
+**关键提醒（每源要完整）**：
+- L2 一定要连 `figures/` 一起打包（只给 `.tex` 不算给了图）。
+- L3 一定要含数据文件与依赖清单（空壳仓库是审计的常见红灯，但也会让「溯源」落空）。
+- L4 是「索要清单」的目标：审计发现曲线/表格可疑时，向作者或学生索要原始数据（`.npy`/`.csv`）与绘图脚本，把「疑似占位图」变成「可复现核对」。
 
 ---
 
-## 一、默认能力怎么工作（为什么大多数老师不用折腾）
+## 二、联网核验：别默认 `--offline`
 
-paper-audit 是一套 **skill**，几乎总是跑在 WorkBuddy / Codex / Claude Desktop 这类智能体里。这些智能体**本身就在用视觉大模型**。所以引擎做了两件事：
+引文真实性与基线溯源**必须联网**。很多人图快用 `--offline`，等于把两项关键取证关掉：
 
-1. **确定性取证**（不需要任何模型）：PRNG 指纹、逐像素差分、理想函数拟合、表格算术、p 值理论下限……这些都是纯代码、可复现的硬证据；
-2. **渲染兜底图**：把「结果表是位图切片、机器读不出」的页面按 3× 渲染成高清 PNG，落盘到 `visual_forensics/`。
+- **参考文献四元组核验**（标题 + 首作者 + 年份 + 出处）：默认联网，对照 OpenAlex/Crossref；能揪出「同标题、错作者/错年份」的张冠李戴。
+- **基线真值溯源** `--fetch-truth`：定位 baseline 源论文的 title/doi/venue/year（数值真值人工录入或走下一节的源论文对表）。
 
-第 2 步之后，**skill 会指挥宿主智能体「用你自己的视觉能力打开这些 PNG 读图」**。这一步零配置、零 API key——智能体正在用的那个模型就是免费 VLM。所以：
-
-> **只要老师的智能体能看图，就自动拥有了「视觉复核」能力，什么 key 都不用填。**
-
-只有当老师想要「脱离智能体、脚本化批量跑」「接特定模型」「结果可复现留档」时，才需要下面的 `--llm-cmd` / `--vlm-cmd`。
+**做最强性能：不要 `--offline`。**
 
 ---
 
-## 二、两个可插拔接口的通用协议
+## 三、构建自己的真值库 + 补全 baseline 源论文
 
-引擎提供两个可插拔钩子，都遵循同一风格：**prompt 走 stdin，结果走 stdout**。
-
-| 接口 | 占位符 | stdin | stdout | 用途 |
-|---|---|---|---|---|
-| `--llm-cmd '<cmd>'` | 无 | 判断提示词 | 矛盾 JSON 数组 | 正文声称 ↔ 表格数值语义矛盾 |
-| `--vlm-cmd '<cmd>'` | `{image}` → PNG 绝对路径 | 审图提示词 | 读表 JSON | 读位图表格页 |
-
-引擎会：
-- 对 `--vlm-cmd`，把命令里的 `{image}` 替换成每张 PNG 的绝对路径，逐张调用；
-- 把 stdout 原样记录进 `vlm_review.json`，并在报告的「视觉兜底清单」节附在对应图片下；
-- **只把 VLM 结果当作 INFO 级「辅助证据」**，绝不据此升降任何确定性告警。
+- **默认「压基线」对表（推荐）**：第一轮评估后，报告会列出「待提供源论文清单」（识别出的 baseline 方法名）。把这几个 baseline 的**源论文 PDF**放进一个目录，用 `--source-papers <dir>` 重跑，引擎自动抽源论文表格数值与主论文逐格对表，报「只降不升」（ETH HiKGR 手法）与大面积不一致。
+- **私有真值库（反复复用）**：如果长期审同一领域，可维护一份私有基线真值 JSON（`~/.config/paper-audit/truth_index/baselines.json`，环境变量 `PAPER_AUDIT_TRUTH_INDEX` 可指向它），避免每次重新找源论文。格式见 `src/paper_audit/data/truth_index/baselines.json.example`。
 
 ---
 
-## 三、第 2 层：`--llm-cmd` 接文本大模型
+## 四、注入大模型：qwen3.8-max / Qwen4-Max + PaddleOCR-VL
 
-示例：写一个 `my_llm.py`，用 OpenAI 兼容协议（阿里云百炼 / DeepSeek / 硅基流动 / OpenAI 等通用）：
+**默认零配置的替代**：宿主智能体（WorkBuddy/Codex）本就在跑视觉大模型，skill 会指挥它直接用自身视觉读 `visual_forensics/*.png`，无需任何 key。只有想**全自动、可脚本化、批量跑**时才需要下面的显式注入。
 
-```python
-#!/usr/bin/env python3
-# pip install openai
-import os, sys
-from openai import OpenAI
+推荐组合（大陆可直连、图/表理解国内第一梯队）：
 
-client = OpenAI(
-    api_key=os.environ["LLM_API_KEY"],
-    base_url=os.environ.get("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-)
-prompt = sys.stdin.read()          # 引擎把判断提示词从 stdin 送进来
-resp = client.chat.completions.create(
-    model=os.environ.get("LLM_MODEL", "qwen-plus"),
-    messages=[{"role": "user", "content": prompt}],
-)
-print(resp.choices[0].message.content)   # 输出矛盾 JSON 数组到 stdout
-```
+| 环节 | 模型/工具 | 接入方式 |
+|---|---|---|
+| 正文↔表格语义矛盾 | `qwen3.8-max` / Qwen4-Max（文本） | `--llm-cmd 'python3 examples/my_llm.py'` |
+| 读位图表格页 | `qwen-vl-max` / Qwen3-VL（视觉） | `--vlm-cmd 'python3 examples/my_vlm.py {image}'` |
+| 表格数字精确转录 | PaddleOCR-VL（免费，OmniDocBench 领先） | 可选增强，见 `examples/README.md` |
 
-用法：
+数据要**完全不出境**时，自部署开源 `Qwen3-VL-32B`（显卡够用 235B）。
+
+---
+
+## 五、阈值调优 + review 留痕 + 迭代闭环
+
+- **阈值调优**：在论文目录放 `.paperaudit.yml`（字段见 `examples/paperaudit.yml.example`）。例如审同一批风格的数据，可把位图近重复判定 `bitmap_dhash_hamming` 调得更严或更松。
+- **review 留痕**：把每条「检出→复核→降级证据」写成 `review.json` 回填（`--review`），降级证据进报告与 JSON，可复现、不靠记忆。
+- **迭代闭环**：最强性能不是一次跑完，而是**「第一轮 → 按清单补齐输入/源论文 → 重跑 → 回填 review」**循环，直到覆盖清单 ①–⑪ 全部打勾。
+
+---
+
+## 六、运行环境完备
+
+引擎核心取证依赖 `PyMuPDF`（PDF 全部能力）与 `scipy`（统计/优化）。用 `paper-audit init` 或 `uv` 装全依赖；缺 `PyMuPDF` 时 PDF 取证整体失效、缺 `scipy` 时部分统计退化。**做最强性能前，确认依赖装全**。
+
+---
+
+## 七、校准与保密边界
+
+- **校准召回率**：`paper-audit benchmark-eth` 子命令可一键复现 ETH ICLR 2027 实锤样本，用于校准本机召回率、验证阈值是否合适。
+- **保密边界（重要）**：全量输入意味着把论文、源码、原始数据、baseline 论文一并交给工具或宿主智能体处理。**在投论文、未公开数据、学生材料默认只本地处理**；确需联网（引文核验、`--fetch-truth`、接入云端 VLM）时，先判断哪些内容会出境，敏感材料走自部署模型或仅本地离线跑。
+
+---
+
+## 八、完整示例命令（复制即用）
+
+可直接复制 `examples/` 下的脚本，三个档位：
 
 ```bash
-export LLM_API_KEY=sk-xxxx
-paper-audit check --overleaf ./paper_src \
-  --llm-cmd 'python3 my_llm.py'
-```
-
----
-
-## 四、第 3 层：`--vlm-cmd` 接视觉大模型批量读位图表格
-
-示例：写一个 `my_vlm.py`，同样走 OpenAI 兼容协议：
-
-```python
-#!/usr/bin/env python3
-# pip install openai
-import os, sys, base64
-from openai import OpenAI
-
-client = OpenAI(
-    api_key=os.environ["VLM_API_KEY"],
-    base_url=os.environ.get("VLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
-)
-img = sys.argv[1]                 # 引擎把 {image} 替换成 PNG 绝对路径
-prompt = sys.stdin.read()         # 审图提示词从 stdin 送进来
-with open(img, "rb") as f:
-    b64 = base64.b64encode(f.read()).decode()
-resp = client.chat.completions.create(
-    model=os.environ.get("VLM_MODEL", "qwen-vl-max"),
-    messages=[{"role": "user", "content": [
-        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-        {"type": "text", "text": prompt},
-    ]}],
-)
-print(resp.choices[0].message.content)   # 输出读表 JSON 到 stdout
-```
-
-用法：
-
-```bash
-export VLM_API_KEY=sk-xxxx
-paper-audit check --pdf ./paper.pdf \
-  --vlm-cmd 'python3 my_vlm.py {image}'
-```
-
-结果落盘 `vlm_review.json`，报告视觉兜底清单节里每个 PNG 下方会附上对应读图结果。
-
----
-
-## 五、提取层：PaddleOCR-VL（表格数字精确转录，可选增强）
-
-通用 VLM 做「读趋势、判一致性」够用，但「表格单元格数字的精确转录」不是它最强项。若特别看重数字精确转录，可在 `--vlm-cmd` 之外再叠一个专用提取层：
-
-> **PaddleOCR-VL**（开源，免费）专做「表格/文档转结构化」，把位图表格转成 HTML/Markdown 单元格，再交给通用 VLM 或人工核对。
-
-分工建议：
-
-```
-提取层（PaddleOCR-VL：位图表格 → 结构化单元格）
-   ↓
-理解层（--vlm-cmd / 宿主智能体：原图 + 提取结果 + 正文段落 → 判一致性）
-   ↓
-复核层（数字二次独立校验，标红人工审）
-```
-
-这一步不是必须，按对数字精度的要求决定是否叠加。
-
----
-
-## 六、阈值与白名单配置 `.paperaudit.yml`
-
-引擎阈值可配置。在论文目录下放一个 `.paperaudit.yml`（或 `--config` 指定），例如：
-
-```yaml
-thresholds:
-  curve_correlation: 0.97      # 矢量曲线相关性阈值
-  bitmap_dhash_distance: 2     # 位图近重复判定距离
-  r2_ideal: 0.9995             # 位图曲线「贴合理想函数」R² 阈值
-```
-
-阈值含义与全部字段见 `README.md` 与 `src/paper_audit/config.py` 的 `DEFAULT_THRESHOLDS`。
-
----
-
-## 七、真值索引（可选，进阶）
-
-默认的「压基线」对表走 `--source-papers <dir>`（把 baseline 源论文 PDF 放进去自动对表，报「只降不升」），无需任何私有索引。若想维护一份**私有基线真值库**反复复用，可把真值索引 JSON 放到用户配置目录（`~/.config/paper-audit/truth_index/baselines.json`），并用环境变量 `PAPER_AUDIT_TRUTH_INDEX` 指向它；引擎在 `--fetch-truth` / 本地对表时读取。格式见 `src/paper_audit/data/truth_index/baselines.json.example`。
-
----
-
-## 八、选型参考（2026-12）
-
-- **图/表读图 + 一致性判断**：优先 `qwen-vl-max` / Qwen3-VL（大陆可直连、DocVQA/ChartQA 国内第一梯队）；数据要完全不出境可自部署 `Qwen3-VL-32B`。
-- **表格数字精确转录**：`PaddleOCR-VL`（OmniDocBench 领先，免费）。
-- **文本语义矛盾判断**：`qwen-plus` / `qwen-max` 即可，`--llm-cmd` 协议任意兼容 OpenAI 接口的模型都能接。
-- **注意**：图文一致性恰是 VLM 最薄弱环节，且 OCR 精确转录尚未达到免人工水平——所以所有视觉读图结论一律**只作辅助证据**，关键数字必须人工二次核验，这是本工具的铁律，不因换模型而改变。
-
----
-
-## 九、完整示例
-
-```bash
-# 默认：宿主智能体自带视觉（零配置）
+# 快速档：仅 PDF（黑盒取证）
 paper-audit check --pdf ./paper.pdf --json audit.json --out report.md
 
-# 第 2 层：叠加文本语义判断
-paper-audit check --overleaf ./paper_src --llm-cmd 'python3 my_llm.py'
+# 全量档：PDF + LaTeX 源码 + 代码仓库 + 联网 + 文本语义判断
+paper-audit check \
+  --pdf ./paper.pdf \
+  --overleaf ./paper_src \
+  --github ./code \
+  --llm-cmd 'python3 examples/my_llm.py'
 
-# 第 3 层：叠加视觉批量读图
-paper-audit check --pdf ./paper.pdf --vlm-cmd 'python3 my_vlm.py {image}'
-
-# 压基线真值对表（无需私有索引）
-paper-audit check --pdf ./paper.pdf --source-papers ./baseline_pdfs
+# 最强档：再叠加视觉批量读图 + baseline 源论文对表 + 阈值 + review 回填
+paper-audit check \
+  --pdf ./paper.pdf \
+  --overleaf ./paper_src \
+  --github ./code \
+  --source-papers ./baseline_pdfs \
+  --llm-cmd 'python3 examples/my_llm.py' \
+  --vlm-cmd 'python3 examples/my_vlm.py {image}' \
+  --config .paperaudit.yml \
+  --review review.json
 ```
+
+一键脚本见 `examples/run_audit.sh`；各模型接法、PaddleOCR-VL 提取层、环境变量说明见 `examples/README.md`。
