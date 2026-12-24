@@ -11,7 +11,7 @@ An open-source forensic toolkit that audits the **integrity, statistical plausib
 [![GitHub Stars](https://img.shields.io/github/stars/ROMA-AI-Lab/paper-audit?style=flat&logo=github&color=gold)](https://github.com/ROMA-AI-Lab/paper-audit/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-0.4.2-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
+[![Version](https://img.shields.io/badge/version-0.4.3-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
 [![AI Agent Skill](https://img.shields.io/badge/AI%20Agent-SKILL.md%20Ready-8A2BE2)](skills/paper-audit/SKILL.md)
 
 [Quickstart](#-30-second-quickstart) • [What It Detects](#-what-it-detects) • [ETH Benchmark](#-reproduce-the-eth-iclr-2027-benchmark) • [How It Works](#-how-it-works) • [AI Agent Skill](#-use-with-ai-agents) • [FAQ](#-faq)
@@ -192,7 +192,7 @@ src/paper_audit/
 
 </details>
 
-### Advanced CLI Options (v0.4.2+)
+### Advanced CLI Options (v0.4.3+)
 
 ```bash
 # Full check with coverage, review-status persistence and run fingerprint
@@ -316,7 +316,7 @@ If `paper-audit` helps your lab, review workflow, or integrity research, please 
   author       = {{ROMA AI Lab}},
   title        = {paper-audit: Open-Source Forensic Integrity Auditor for Academic Papers},
   year         = {2026},
-  version      = {0.4.2},
+  version      = {0.4.3},
   url          = {https://github.com/ROMA-AI-Lab/paper-audit}
 }
 ```

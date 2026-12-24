@@ -26,6 +26,79 @@ def _status_text(f) -> str:
     return f"  \n   - **复核状态**: {tag}" + (f"；证据：{ev}" if ev else "")
 
 
+def _next_steps(summary: AuditSummary) -> list[str]:
+    """按本轮实际输入/开关，生成「如何进一步发挥最强性能」的针对性引导。
+
+    每条引导都指向一个「补上就能解锁更深取证」的可执行动作，让用户顺着进阶
+    指南方向自行配置更强的能力。完整方法论见 ADVANCED.md 与 examples/。
+    """
+    tips: list[str] = []
+    gave_src = bool(summary.overleaf_source)
+    gave_code = bool(summary.github_source)
+
+    # 输入源分层：缺哪层提示哪层
+    if not gave_src and not gave_code:
+        tips.append(
+            "本轮只给了 PDF，未提供 LaTeX 源码与代码仓库。补上 `--overleaf <源码目录>`"
+            "（务必含 `figures/` 图片素材）与 `--github <代码仓库>`（务必含数据文件），"
+            "可解锁精确表格算术、bib↔cite 全量比对、AST 代码追踪、notebook 对账与数据泄漏检测。"
+        )
+    else:
+        if not gave_src:
+            tips.append(
+                "本轮未提供 LaTeX 源码。补上 `--overleaf <源码目录>` 可解锁精确表格算术"
+                "（GRIM/加总/跨表一致性）与 bib↔cite 全量比对——PDF 层的表格提取只是近似。"
+            )
+        if not gave_code:
+            tips.append(
+                "本轮未提供代码仓库。补上 `--github <代码仓库>` 可解锁 AST 代码追踪、复现命令、"
+                "数据泄漏检测——这是唯一能追溯随机种子与数据血缘的一层。"
+            )
+
+    # 联网核验
+    pdf_ref = summary.coverage.get("pdf_references")
+    bib_ref = summary.coverage.get("bib_verifier")
+    if pdf_ref and pdf_ref.status == "skipped" and "离线" in pdf_ref.reason:
+        tips.append(
+            "本轮用了 `--offline`，跳过了引文联网核验。去掉 `--offline` 可联网核验引文四元组"
+            "（标题+首作者+年份+出处），能揪出「同标题、错作者/错年份」的张冠李戴。"
+        )
+    elif bib_ref and bib_ref.status == "skipped" and "离线" in bib_ref.reason:
+        tips.append(
+            "本轮用了 `--offline`，跳过了引文联网核验。去掉 `--offline` 可联网核验引文四元组。"
+        )
+
+    # 大模型注入
+    tfc = summary.coverage.get("text_figure_consistency")
+    if tfc and tfc.status != "ran":
+        tips.append(
+            "本轮未注入文本大模型。加 `--llm-cmd 'python3 examples/my_llm.py'` 可自动判"
+            "「正文声称↔表格数值」的语义矛盾。"
+        )
+    vlm = summary.coverage.get("vlm_review")
+    if vlm and vlm.status == "skipped" and summary.visual_forensics:
+        tips.append(
+            f"本轮渲染了 {len(summary.visual_forensics)} 张位图表格页（`visual_forensics/`），"
+            "可让宿主智能体自带视觉逐一读图核对（零配置），或用 `--vlm-cmd` 接视觉大模型批量读。"
+        )
+
+    # 基线对表与真值库
+    sp = summary.coverage.get("source_paper_truth")
+    if sp and sp.status == "skipped":
+        tips.append(
+            "本轮未做 baseline 源论文对表。把 baseline 的源论文 PDF 放入一个目录并用 "
+            "`--source-papers <dir>` 重跑，可实锤「压基线只降不升」（ETH HiKGR 手法）；"
+            "长期审同一领域还可构建私有真值库反复复用。"
+        )
+
+    # 通用收口
+    tips.append(
+        "完整方法论见 `ADVANCED.md`（如何发挥最强性能），复制即用脚本见 `examples/` 目录"
+        "（`my_llm.py` / `my_vlm.py` / `run_audit.sh` 三档位 / 阈值配置）。"
+    )
+    return tips
+
+
 def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
     title = (
         "# 📋 论文投稿前诚信与一致性体检报告（导师审阅版）"
@@ -143,6 +216,15 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
     if summary.evidence_dir:
         lines.append(f"- **证据目录**: `{summary.evidence_dir}`（含提取的位图、JSON 结构化告警；已保留以便复现）")
     lines.append("")
+
+    sec += 1
+    lines.append(f"## {sec}、如何进一步发挥工具的强大性能？")
+    lines.append(
+        "以下是针对本轮输入与开关的**可执行升级建议**——每补一项，就解锁更深一层的取证："
+    )
+    for tip in _next_steps(summary):
+        lines.append(f"- {tip}")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -186,6 +268,7 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
         f"<li><code>{html.escape(k)}</code>: {html.escape(v.status)} ({v.count}) {html.escape(v.reason)}</li>"
         for k, v in summary.coverage.items()
     ) or "<li>未记录覆盖度信息。</li>"
+    next_rows = "\n".join(f"<li>{html.escape(t)}</li>" for t in _next_steps(summary))
     fp = summary.fingerprint
     fp_lines = []
     if fp:
@@ -255,5 +338,8 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
   <p class="meta">{fp_block}</p>
   <ul>{cov_rows}</ul>
   {'<p class="meta"><b>证据目录：</b><code>' + html.escape(summary.evidence_dir or '') + '</code></p>' if summary.evidence_dir else ''}
+  <h2>五、如何进一步发挥工具的强大性能？</h2>
+  <p class="meta">以下是针对本轮输入与开关的可执行升级建议——每补一项，就解锁更深一层的取证：</p>
+  <ul>{next_rows}</ul>
 </body>
 </html>"""
