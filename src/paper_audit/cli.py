@@ -24,6 +24,7 @@ from .analyzers import (
     analyze_text_figure_consistency,
     analyze_vector_pdfs_and_tikz,
     build_llm_caller,
+    build_vlm_caller,
     compare_against_source_papers,
     detect_truth_discrepancy,
     extract_baselines_from_tex,
@@ -31,7 +32,9 @@ from .analyzers import (
     fetch_truth_for_baseline,
     reconstruct_bitmap_curves,
     render_bitmap_table_pages,
+    run_vlm_review,
     suggest_source_papers,
+    summarize_vlm_review,
 )
 from .config import DEFAULT_THRESHOLDS, USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
 from .eth_benchmark import run_eth_benchmark
@@ -224,6 +227,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         summary.fingerprint = _fingerprint(sources, proj_cfg)
         max_check = int(args.max_bib_check)
         llm_caller = build_llm_caller(args.llm_cmd) if args.llm_cmd else None
+        vlm_caller = build_vlm_caller(args.vlm_cmd) if args.vlm_cmd else None
         main_tables: list = []
 
         if pdf_dir:
@@ -247,6 +251,22 @@ def cmd_check(args: argparse.Namespace) -> int:
             )
             summary.visual_forensics.extend(vtf_pngs)
             summary.findings.extend(f_vtf)
+            # 进阶接口：注入 --vlm-cmd 时，对每张渲染出的位图表格页调用外部 VLM 读图
+            if vlm_caller and vtf_pngs:
+                reviews = run_vlm_review(vtf_pngs, workdir, vlm_caller)
+                summary.vlm_reviews = reviews
+                (workdir / "vlm_review.json").write_text(
+                    json.dumps(reviews, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                f_vlm = summarize_vlm_review(reviews)
+                if f_vlm:
+                    summary.findings.append(f_vlm)
+                summary.mark("vlm_review", "ran",
+                             f"对 {len(reviews)} 张位图表格页调用外部 VLM 读图（辅助证据，见 vlm_review.json）",
+                             count=len(reviews))
+            elif vtf_pngs:
+                summary.mark("vlm_review", "skipped",
+                             "未注入 --vlm-cmd；默认由宿主智能体自带视觉读 visual_forensics/*.png（零配置）")
             # 收集 PDF 结果表，供「源论文对表」识别 baseline
             main_tables.extend(extract_tables_from_pdf_dir(pdf_dir, proj_cfg))
             summary.pdf_files += pdf_cnt
@@ -498,6 +518,7 @@ def main() -> None:
     p_chk.add_argument("--cleanup", action="store_true", help="检查后把证据目录移入系统回收站（默认保留）")
     p_chk.add_argument("--offline", action="store_true", help="离线模式（跳过联网核验 .bib 与 PDF 参考文献）")
     p_chk.add_argument("--llm-cmd", help="外部 LLM 判断命令：prompt 走 stdin，stdout 返回矛盾 JSON 数组")
+    p_chk.add_argument("--vlm-cmd", help="外部视觉大模型读图命令：{image} 占位符替换为 PNG 路径，prompt 走 stdin，stdout 返回读表 JSON（辅助证据，不升降确定性告警）")
     p_chk.add_argument("--fetch-truth", action="store_true", help="联网溯源基线真值并回填本地索引（默认关闭）")
     p_chk.add_argument("--max-truth", type=int, default=10, help="联网溯源基线数上限（默认 10）")
     p_chk.add_argument("--source-papers", help="baseline 源论文 PDF 目录，供「压基线」真值对表（识别到的 baseline 清单见报告）")

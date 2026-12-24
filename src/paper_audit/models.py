@@ -60,6 +60,7 @@ class AuditSummary:
     tex_files: int = 0
     image_files: list[str] = field(default_factory=list)
     visual_forensics: list[str] = field(default_factory=list)
+    vlm_reviews: list[dict[str, Any]] = field(default_factory=list)
     excel_files: int = 0
     tables_checked: int = 0
     pdf_tables_checked: int = 0
@@ -99,6 +100,7 @@ class AuditSummary:
             "evidence_dir": self.evidence_dir,
             "image_files": self.image_files,
             "visual_forensics": self.visual_forensics,
+            "vlm_reviews": self.vlm_reviews,
             "ipynb_digests": self.ipynb_digests,
             "repo_key_files": self.repo_key_files,
             "findings": [f.to_dict() for f in self.findings],

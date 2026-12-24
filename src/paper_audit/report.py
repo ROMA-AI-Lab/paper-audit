@@ -105,10 +105,18 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
     if summary.visual_forensics:
         lines.append(f"## {sec}、视觉兜底清单（疑似位图表格页）")
         lines.append(
-            "以下页面结果表无法被文本提取，已渲染高清 PNG 供肉眼或视觉大模型核对："
+            "以下页面结果表无法被文本提取，已渲染高清 PNG。默认由宿主智能体（WorkBuddy/Codex 等）"
+            "**用自身视觉能力直接读这些 PNG**，零配置零 API key；如需全自动批量，"
+            "可用 `--vlm-cmd` 接入外部视觉大模型（结果作为辅助证据附在下方）。"
         )
+        vlm_map = {r.get("png"): r for r in summary.vlm_reviews}
         for p in summary.visual_forensics:
             lines.append(f"- `{p}`")
+            r = vlm_map.get(p)
+            if r and r.get("output"):
+                lines.append(f"  - VLM 复核（辅助证据）：{r['output'][:300]}")
+            elif r and r.get("error"):
+                lines.append(f"  - VLM 复核失败：{r['error'][:200]}")
         lines.append("")
         sec += 1
 

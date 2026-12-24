@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "paper-audit"
-version = "0.4.1"
+version = "0.4.2"
 description = "CS-aware pre-submission integrity & consistency auditor for academic papers (PDF / Overleaf / GitHub / Corpus)"
 readme = "README.md"
 license = { text = "MIT" }

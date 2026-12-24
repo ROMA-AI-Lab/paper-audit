@@ -26,6 +26,7 @@ from .truth_fetcher import (
 )
 from .vector_prng import analyze_corpus_pdfs, analyze_vector_pdfs_and_tikz
 from .visual_table_fallback import render_bitmap_table_pages
+from .visual_vlm import build_vlm_caller, run_vlm_review, summarize_vlm_review
 
 __all__ = [
     "analyze_bib_files",
@@ -41,6 +42,7 @@ __all__ = [
     "analyze_text_figure_consistency",
     "analyze_vector_pdfs_and_tikz",
     "build_llm_caller",
+    "build_vlm_caller",
     "compare_against_source_papers",
     "compare_baseline_against_truth",
     "detect_truth_discrepancy",
@@ -52,5 +54,7 @@ __all__ = [
     "lookup_local",
     "reconstruct_bitmap_curves",
     "render_bitmap_table_pages",
+    "run_vlm_review",
     "suggest_source_papers",
+    "summarize_vlm_review",
 ]
