@@ -56,6 +56,7 @@ class AuditSummary:
     vector_curves_extracted: int = 0
     scatter_groups_extracted: int = 0
     error_bands_extracted: int = 0
+    bitmap_curves_reconstructed: int = 0
     tex_files: int = 0
     image_files: list[str] = field(default_factory=list)
     excel_files: int = 0
@@ -83,6 +84,7 @@ class AuditSummary:
                 "vector_curves_extracted": self.vector_curves_extracted,
                 "scatter_groups_extracted": self.scatter_groups_extracted,
                 "error_bands_extracted": self.error_bands_extracted,
+                "bitmap_curves_reconstructed": self.bitmap_curves_reconstructed,
                 "tex_files": self.tex_files,
                 "image_files_count": len(self.image_files),
                 "excel_files": self.excel_files,

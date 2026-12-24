@@ -11,7 +11,7 @@ An open-source forensic toolkit that audits the **integrity, statistical plausib
 [![GitHub Stars](https://img.shields.io/github/stars/ROMA-AI-Lab/paper-audit?style=flat&logo=github&color=gold)](https://github.com/ROMA-AI-Lab/paper-audit/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-0.3.2-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
+[![Version](https://img.shields.io/badge/version-0.4.0-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
 [![AI Agent Skill](https://img.shields.io/badge/AI%20Agent-SKILL.md%20Ready-8A2BE2)](skills/paper-audit/SKILL.md)
 
 [Quickstart](#-30-second-quickstart) • [What It Detects](#-what-it-detects) • [ETH Benchmark](#-reproduce-the-eth-iclr-2027-benchmark) • [How It Works](#-how-it-works) • [AI Agent Skill](#-use-with-ai-agents) • [FAQ](#-faq)
@@ -99,10 +99,13 @@ Aligned with the ETH SRI Lab's taxonomy of paper fabrication, `paper-audit` cove
 | 🧮 **Table Arithmetic** | `Avg`/`Mean` mismatches; impossible discrete ratios | GRIM test, discrete-grid feasibility, P/R/F1 closure, last-digit $\chi^2$, cross-row collisions |
 | 🗣️ **Text ↔ Figure Lies** | Claims in prose that contradict the actual plots or tables | Code-extracted "fact cards" (claims + tables) + pluggable `--llm-cmd` semantic contradiction judge |
 | 🧪 **Impossible p-Values** | p-values below the exact-test floor (e.g. Wilcoxon $2/2^n$) or out of range | Text-level p-value + sample-size extraction and exact feasibility checks |
+| 📈 **Placeholder / Ideal-Function Curves** | Bitmap curves too smooth / matching an analytic function (sigmoid/exp/…), hinting at rasterized placeholder plots | Bitmap curve reconstruction: color-separate data pixels → trace points → fit ideal functions in normalized space, multi-signal resonance |
 
 **Plus built-in white-box & metadata forensics:**
 - 📚 **Reference Four-Tuple Verification**: title + first author + year + venue against OpenAlex/Crossref, for both `.bib` and PDF `REFERENCES` sections; misattributed citations (same title, wrong authors/year) are flagged HIGH, while upstream 429/5xx is reported as an explicit coverage gap — never as "reference not found"
 - 🖼️ **Bitmap Diff Grading**: near-duplicate bitmaps are graded by pixel-level diff (whole-plot vs. local-difference subplots sharing axes), so shared-axis panels are downgraded to LOW with reproducible evidence instead of flooding HIGH
+- 📈 **Bitmap Curve Reconstruction**: when a PDF has zero vector curves, the engine color-separates embedded bitmap plots, traces data points, and fits ideal functions (linear/quadratic/exp/log/sigmoid) in normalized space — flagging curves that are suspiciously perfect (rasterized placeholders); reconstructed point sequences are written to `bitmap_curves.json` for text↔figure cross-checks (no OCR/OpenCV dependency)
+- 📚 **Source-Paper Ground-Truth Diffing**: instead of a private truth index, the engine lists the baselines it identified in the paper, then — once you drop their source-paper PDFs into a directory (`--source-papers`) — extracts the source tables and diffs them per-cell against the reported numbers, flagging *"only-lowered"* baselines (the ETH HiKGR signature)
 - 🔢 **Statistical Forensics**: Benford's law & last-digit distribution tests (thresholds configurable via `.paperaudit.yml`)
 - 💻 **Code & Artifact Forensics**: GitHub repository AST analysis, raster image checks, and Excel spreadsheet inspection
 - 📋 **Coverage, Review Status & Run Fingerprint**: every report states which analyzers ran/skipped and why, input SHA-256 hashes, effective thresholds, and supports `--review` to persist the *detect → review → downgrade evidence* chain; evidence directories are preserved by default (use `--cleanup` to move to trash)
@@ -167,9 +170,11 @@ src/paper_audit/
 │   ├── generation_pattern.py       # seed-order-gap / round-params / block-reuse
 │   ├── score_manipulation.py       # Avg / integer-offset / exact −0.1 manipulation
 │   ├── truth_fetcher.py            # baseline source-paper locator + manual truth-index diffing
+│   ├── source_paper_truth.py       # source-paper ground-truth diffing (--source-papers)
 │   ├── table_forensics.py          # LaTeX table arithmetic + GRIM + collisions
 │   ├── pdf_table_forensics.py      # pure-PDF table extraction via PyMuPDF find_tables
 │   ├── pdf_bitmap_forensics.py     # bitmap dHash + pixel-diff grading (shared-axis downgrade)
+│   ├── bitmap_plot_reconstruction.py # bitmap curve reconstruction + ideal-function forensics
 │   ├── text_figure_consistency.py  # fact-card extraction + --llm-cmd semantic judge
 │   ├── statistical_feasibility.py  # exact-test p-value floor / invalid p-value checks
 │   ├── statistical_forensics.py    # Benford + last-digit distribution tests
@@ -184,7 +189,7 @@ src/paper_audit/
 
 </details>
 
-### Advanced CLI Options (v0.3.3+)
+### Advanced CLI Options (v0.4.0+)
 
 ```bash
 # Full check with coverage, review-status persistence and run fingerprint
@@ -196,6 +201,10 @@ paper-audit check --overleaf ./paper_src --llm-cmd 'python3 my_llm_judge.py'
 
 # Opt into online baseline source-paper location (locates title/doi/venue/year; numeric truth values are entered manually into your private index)
 paper-audit check --overleaf ./paper_src --fetch-truth --max-truth 10
+
+# Source-paper ground-truth diffing: drop baseline source-paper PDFs into a dir, the
+# engine lists identified baselines and diffs them per-cell (flags "only-lowered" baselines)
+paper-audit check --pdf paper.pdf --source-papers ./baseline_pdfs
 
 # Persist manual/Agent review decisions (detect → review → downgrade evidence)
 paper-audit check --pdf paper.pdf --review review.json
@@ -273,7 +282,7 @@ Install and configure `paper-audit` for me. Do not ask me to fork or clone anyth
 No. AI text detectors are notoriously unreliable for non-native English researchers. `paper-audit` focuses strictly on **data, figure, table, and citation integrity** — verifiable mathematical and forensic signals.
 
 **Can I audit a paper if I only have the PDF (no LaTeX or code)?**  
-Yes. Pass any local PDF, OpenReview URL, or arXiv link to `paper-audit check --pdf ...`. Vector curve PRNG forensics, PDF table extraction, bitmap diff-graded matching, PDF reference four-tuple verification, and statistical p-value feasibility checks all work directly on PDFs. Providing Overleaf or GitHub links unlocks additional white-box checks (LaTeX tables, AST code tracing, Excel files, local baseline ground-truth diffing, and `--llm-cmd` semantic contradiction judging). Note that bitmap-only result tables cannot be text-extracted for p-values — the coverage section will say so explicitly, and those must be checked visually.
+Yes. Pass any local PDF, OpenReview URL, or arXiv link to `paper-audit check --pdf ...`. Vector curve PRNG forensics, PDF table extraction, bitmap diff-graded matching, bitmap curve reconstruction (for bitmap-only plots), PDF reference four-tuple verification, and statistical p-value feasibility checks all work directly on PDFs. Providing Overleaf or GitHub links unlocks additional white-box checks (LaTeX tables, AST code tracing, Excel files, local baseline ground-truth diffing, and `--llm-cmd` semantic contradiction judging). Note that bitmap-only result tables cannot be text-extracted for p-values — the coverage section will say so explicitly, and those must be checked visually.
 
 **Does `paper-audit` judge whether a paper's scientific idea is "good"?**  
 Never. **Scope guardrail:** this project audits *integrity*, not research quality. It only checks whether the reported numbers, curves, and references are internally consistent and authentic.
@@ -296,7 +305,7 @@ If `paper-audit` helps your lab, review workflow, or integrity research, please 
   author       = {{ROMA AI Lab}},
   title        = {paper-audit: Open-Source Forensic Integrity Auditor for Academic Papers},
   year         = {2026},
-  version      = {0.3.2},
+  version      = {0.4.0},
   url          = {https://github.com/ROMA-AI-Lab/paper-audit}
 }
 ```

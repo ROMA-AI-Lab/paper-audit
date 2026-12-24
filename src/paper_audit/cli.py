@@ -24,14 +24,18 @@ from .analyzers import (
     analyze_text_figure_consistency,
     analyze_vector_pdfs_and_tikz,
     build_llm_caller,
+    compare_against_source_papers,
     detect_truth_discrepancy,
     extract_baselines_from_tex,
+    extract_tables_from_pdf_dir,
     fetch_truth_for_baseline,
+    reconstruct_bitmap_curves,
+    suggest_source_papers,
 )
 from .config import DEFAULT_THRESHOLDS, USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
 from .eth_benchmark import run_eth_benchmark
 from .fetchers import FetchError, fetch_github, fetch_overleaf, fetch_pdf
-from .models import AuditSummary
+from .models import AuditSummary, Finding, Severity
 from .report import ICON, render_html, render_markdown
 
 
@@ -219,6 +223,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         summary.fingerprint = _fingerprint(sources, proj_cfg)
         max_check = int(args.max_bib_check)
         llm_caller = build_llm_caller(args.llm_cmd) if args.llm_cmd else None
+        main_tables: list = []
 
         if pdf_dir:
             f_vec, pdf_cnt, c_cnt, s_cnt, b_cnt = analyze_vector_pdfs_and_tikz(pdf_dir, cfg=proj_cfg)
@@ -229,16 +234,28 @@ def cmd_check(args: argparse.Namespace) -> int:
             extracted = _extract_pdf_images(pdf_dir, img_dir)
             # PDF 内嵌位图重复由 pdf_bitmap（含逐像素差分）负责，这里只查软件元数据，避免叠加误报
             f_raster, img_list = analyze_raster_images(img_dir, cfg=proj_cfg, check_duplicates=False)
+            # 位图曲线重建桥：纯 PDF 无矢量基元时，从内嵌位图重建数据点 + 形状取证
+            f_curve, curves_json, curve_cnt = reconstruct_bitmap_curves(pdf_dir, cfg=proj_cfg)
+            if curves_json:
+                (workdir / "bitmap_curves.json").write_text(
+                    json.dumps(curves_json, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            # 收集 PDF 结果表，供「源论文对表」识别 baseline
+            main_tables.extend(extract_tables_from_pdf_dir(pdf_dir, proj_cfg))
             summary.pdf_files += pdf_cnt
             summary.vector_curves_extracted += c_cnt
             summary.scatter_groups_extracted += s_cnt
             summary.error_bands_extracted += b_cnt
+            summary.bitmap_curves_reconstructed += curve_cnt
             summary.pdf_tables_checked += pdf_tab_cnt
             summary.tables_checked += pdf_tab_cnt
             summary.bib_entries_checked += ref_cnt
             summary.image_files.extend([f"extracted_pdf_images/{p}" for p in img_list])
-            summary.findings.extend(f_vec + f_pdf_tab + f_ref + f_stat + f_raster)
+            summary.findings.extend(f_vec + f_pdf_tab + f_ref + f_stat + f_raster + f_curve)
             summary.mark("vector_and_bitmap_forensics", "ran", count=c_cnt + s_cnt + b_cnt)
+            summary.mark("bitmap_curve_reconstruction", "ran",
+                         f"从内嵌位图重建 {curve_cnt} 条曲线（归一化点序列落盘 bitmap_curves.json，供正文↔图核对）",
+                         count=curve_cnt)
             summary.mark("pdf_tables", "ran", count=pdf_tab_cnt)
             summary.mark("pdf_references", "skipped" if args.offline else "ran",
                          "离线模式跳过联网核验" if args.offline else "PDF 参考文献四元组核验", count=ref_cnt)
@@ -263,6 +280,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                 parsed_tables.extend(
                     _parse_latex_tables_from_text(rel, tex_path.read_text(encoding="utf-8", errors="ignore"))
                 )
+            main_tables.extend(parsed_tables)
             f_tfc, tfc_cnt = analyze_text_figure_consistency(
                 ol_dir, cfg=proj_cfg, llm_caller=llm_caller, parsed_tables=parsed_tables
             )
@@ -334,6 +352,41 @@ def cmd_check(args: argparse.Namespace) -> int:
             summary.mark("text_figure_consistency", "skipped", "需提供 --overleaf 源码以抽取正文事实卡")
             summary.mark("truth_fetcher_local", "skipped", "需提供 --overleaf 源码以解析 LaTeX 表格")
             summary.mark("truth_fetcher_online", "skipped", "需提供 --overleaf 源码与 --fetch-truth")
+
+        # ── 源论文真值对表（通用：主论文 baseline 数值 vs 用户提供的源论文） ──
+        if main_tables:
+            f_suggest = suggest_source_papers(main_tables)
+            if f_suggest:
+                summary.findings.append(f_suggest)
+            if args.source_papers:
+                f_sp, missing, cmp_cnt = compare_against_source_papers(
+                    main_tables, args.source_papers, cfg=proj_cfg
+                )
+                summary.findings.extend(f_sp)
+                if missing:
+                    summary.findings.append(
+                        Finding(
+                            category="truth_discrepancy",
+                            severity=Severity.INFO,
+                            title=f"{len(missing)} 个 baseline 未在源论文目录匹配到真值",
+                            location="source_paper_truth",
+                            evidence=(
+                                f"以下 baseline 未能在 --source-papers 目录的表格中匹配到数值行，"
+                                f"无法对表：{', '.join(sorted(missing)[:30])}"
+                                f"{'…' if len(missing) > 30 else ''}。"
+                            ),
+                            suggestion="补齐这些 baseline 的源论文 PDF 后重新运行，或人工录入其真值。",
+                            extra={"missing_baselines": sorted(missing)},
+                        )
+                    )
+                summary.mark("source_paper_truth", "ran",
+                             f"对 {cmp_cnt} 个 baseline 做源论文真值对表，{len(missing)} 个未匹配",
+                             count=cmp_cnt)
+            else:
+                summary.mark("source_paper_truth", "skipped",
+                             "需 --source-papers <dir> 提供 baseline 源论文 PDF 以做压基线对表")
+        else:
+            summary.mark("source_paper_truth", "skipped", "未解析到结果表，无法识别 baseline")
 
         _assign_uids(summary.findings)
         applied = _apply_review(summary.findings, Path(args.review).expanduser().resolve() if args.review else None)
@@ -437,6 +490,7 @@ def main() -> None:
     p_chk.add_argument("--llm-cmd", help="外部 LLM 判断命令：prompt 走 stdin，stdout 返回矛盾 JSON 数组")
     p_chk.add_argument("--fetch-truth", action="store_true", help="联网溯源基线真值并回填本地索引（默认关闭）")
     p_chk.add_argument("--max-truth", type=int, default=10, help="联网溯源基线数上限（默认 10）")
+    p_chk.add_argument("--source-papers", help="baseline 源论文 PDF 目录，供「压基线」真值对表（识别到的 baseline 清单见报告）")
     p_chk.add_argument("--max-bib-check", type=int, default=80, help="联网核验引文条数上限（默认 80）")
     p_chk.add_argument("--review", help="复核结论 JSON 路径，回填 review_status 与降级证据")
     p_chk.set_defaults(func=cmd_check)
