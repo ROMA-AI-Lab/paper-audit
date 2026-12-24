@@ -78,7 +78,8 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
             lines.append("")
             return
         for idx, f in enumerate(items, start=1):
-            lines.append(f"{idx}. **{ICON[f.severity]} [{f.category}] {f.title}**")
+            tag = f"`{f.uid}` " if getattr(f, "uid", "") else ""
+            lines.append(f"{idx}. {tag}**{ICON[f.severity]} [{f.category}] {f.title}**")
             lines.append(f"   - **位置**: `{f.location}`")
             lines.append(f"   - **证据**: {f.evidence}")
             lines.append(f"   - **建议**: {f.suggestion}")
@@ -153,7 +154,7 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
                 f"""<div class="card {badge_cls}">
   <div class="card-head">
     <span class="badge {badge_cls}">{html.escape(f.severity.value)} · {html.escape(f.category)}</span>
-    <strong>{html.escape(f.title)}</strong>
+    {'<code>' + html.escape(getattr(f, 'uid', '')) + '</code> ' if getattr(f, 'uid', '') else ''}<strong>{html.escape(f.title)}</strong>
   </div>
   <div class="meta"><b>位置：</b><code>{html.escape(f.location)}</code></div>
   <div class="meta"><b>证据：</b>{html.escape(f.evidence)}</div>
@@ -168,10 +169,27 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
         for k, v in summary.coverage.items()
     ) or "<li>未记录覆盖度信息。</li>"
     fp = summary.fingerprint
-    fp_line = (
-        f"引擎 {html.escape(str(fp.get('engine_version', 'N/A')))} · "
-        f"生成于 {html.escape(str(fp.get('generated_at', 'N/A')))}"
-    ) if fp else ""
+    fp_lines = []
+    if fp:
+        fp_lines.append(
+            f"引擎 {html.escape(str(fp.get('engine_version', 'N/A')))} · "
+            f"生成于 {html.escape(str(fp.get('generated_at', 'N/A')))}"
+        )
+        for src, info in (fp.get("inputs") or {}).items():
+            digest = info.get("sha256")
+            if digest:
+                fp_lines.append(
+                    f"输入 {html.escape(src)}：sha256 <code>{html.escape(digest[:16])}…</code>"
+                    f"（{info.get('size', 0)} bytes）"
+                )
+            else:
+                fp_lines.append(
+                    f"输入 {html.escape(src)}：<code>{html.escape(str(info.get('value', 'N/A')))}</code>（非本地文件，未计算哈希）"
+                )
+        th = fp.get("thresholds") or {}
+        if th:
+            fp_lines.append(f"生效阈值：<code>{html.escape(str(th))}</code>")
+    fp_block = "<br/>".join(fp_lines)
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -216,7 +234,7 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
   <h2>三、低风险提示</h2>
   {_cards(lows, "low")}
   <h2>四、覆盖度与运行指纹</h2>
-  <p class="meta">{fp_line}</p>
+  <p class="meta">{fp_block}</p>
   <ul>{cov_rows}</ul>
   {'<p class="meta"><b>证据目录：</b><code>' + html.escape(summary.evidence_dir or '') + '</code></p>' if summary.evidence_dir else ''}
 </body>

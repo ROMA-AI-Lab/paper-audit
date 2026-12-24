@@ -29,6 +29,7 @@ class Finding:
     extra: dict[str, Any] = field(default_factory=dict)
     review_status: str = "pending"
     review_evidence: str = ""
+    uid: str = ""  # 全局稳定编号（如 "#7"），报告与 review 共用，避免分组重排后错位
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

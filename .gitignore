@@ -23,3 +23,10 @@ reports/
 *.pdf
 *.zip
 *.jsonl
+
+# 本机 Codex/助理交接契约（含本机绝对路径，仅本地使用，禁止进公开仓库）
+/AGENTS.md
+
+# 真值索引属个人私有数据（含本人姓名/学生名/在投项目代号），严禁进公开仓库；
+# 只跟踪空模板 baselines.json.example，真实 baselines.json 一律放用户私有路径。
+src/paper_audit/data/truth_index/baselines.json

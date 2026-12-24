@@ -1,14 +1,15 @@
-"""按需真值抓取器（外部真值库 · 动态层）。
+"""按需真值定位器（外部真值库 · 动态层）。
 
-解决「baseline 不在本地真值索引里」时的真值获取：识别 baseline 名 →
-从 OpenAlex/Crossref/arXiv 定位源论文 → 下载 PDF → 抽表格真值 → 对表 → 回填索引。
+定位 baseline 源论文：识别 baseline 名 → 从 OpenAlex/Crossref/arXiv 定位源论文
+（title / doi / venue / year）。数值真值（truth）需人工录入索引；本模块**不回填
+数值真值**——「联网下载 PDF → 抽表格 → 对表」链路不稳定，容易因抽取错位造成误对表，
+故明确不做，真值以人工录入为准。
 
-设计原则（孙教授 2026-12-23 定）：
-- 静态索引 baselines.json 只存「实际对比过的」baseline，精简不囤积；
-- 真正长期能力是「按需抓取」，而非预囤；本模块即实现该编排链路。
-- 全部只读 + 本地回填，不对外。
-
-复用：定位（OpenAlex/Crossref，同 bib_verifier 思路）、抽表格（pdf_table_forensics）。
+设计原则：
+- 静态索引 baselines.json 只存「实际对比过的」baseline，精简不囤积，且**只放用户私有
+  路径**（可能含本人姓名/学生名/在投项目代号），绝不进公开包或公开仓库；
+- 定位（OpenAlex/Crossref）复用了 bib_verifier 的检索思路；数值真值靠人工录入。
+- 全部只读 + 本地回填定位信息，不对外。
 """
 
 from __future__ import annotations
@@ -23,15 +24,30 @@ from urllib.parse import quote
 
 import httpx
 
-# 默认真值索引位置：优先取环境变量 PAPER_AUDIT_TRUTH_INDEX，
-# 否则退回包内打包的静态索引（src/paper_audit/data/truth_index/baselines.json）。
-# 包内索引是精简的「最近一年实际对比过的 baseline」清单，可随按需抓取器增量回填。
-_DEFAULT_INDEX_IN_PACKAGE = (
-    Path(__file__).resolve().parent.parent / "data" / "truth_index" / "baselines.json"
-)
-DEFAULT_INDEX = Path(
-    os.environ.get("PAPER_AUDIT_TRUTH_INDEX", str(_DEFAULT_INDEX_IN_PACKAGE))
-)
+# 默认真值索引位置，解析优先级：
+#   1) 环境变量 PAPER_AUDIT_TRUTH_INDEX
+#   2) 用户配置 ~/.config/paper-audit/config.yaml 的 truth_index 键
+#   3) 包内打包路径（包内只放 baselines.json.example 空模板，不含真实真值）
+#
+# 真值索引属个人私有数据（可能含本人姓名/学生名/在投项目代号），一律放用户级私有
+# 路径，绝不打包进公开包或公开仓库。外部用户无配置时，load_index() 返回空结构，
+# truth 对表自动跳过（诚实空转，不瞎报）。
+def _resolve_index_path() -> Path:
+    env = os.environ.get("PAPER_AUDIT_TRUTH_INDEX")
+    if env:
+        return Path(env).expanduser()
+    try:
+        from ..config import load_user_config
+
+        cfg_path = (load_user_config() or {}).get("truth_index")
+        if cfg_path:
+            return Path(str(cfg_path)).expanduser()
+    except Exception:
+        pass
+    return Path(__file__).resolve().parent.parent / "data" / "truth_index" / "baselines.json"
+
+
+DEFAULT_INDEX: Path = _resolve_index_path()
 
 _USER_AGENT = "paper-audit/0.3 (mailto:audit@example.org)"
 
@@ -256,7 +272,7 @@ def fetch_truth_for_baseline(
     out_index: Path = DEFAULT_INDEX,
     slow: bool = True,
 ) -> TruthHit:
-    """按需抓取单个 baseline 的真值，并回填索引。
+    """按需定位单个 baseline 的源论文，并回填索引定位信息（不含数值真值）。
 
     slow=True 时在下载间 sleep，防反爬（同 OpenReview 经验）。
     """
@@ -296,10 +312,14 @@ def _append_to_index(index_path: Path, method: str, hit: TruthHit) -> None:
             }
         )
     idx["baselines"] = baselines
-    index_path.parent.mkdir(parents=True, exist_ok=True)
-    index_path.write_text(
-        json.dumps(idx, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    try:
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        index_path.write_text(
+            json.dumps(idx, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except Exception:
+        # 写失败（只读目录 / 无权限 / 索引未配置）时静默，不回填也不中断审计
+        return
 
 
 # ── 对表逻辑（外部真值库的收官：学生论文 baseline 数值 vs 源论文真值） ──────
@@ -379,6 +399,7 @@ def detect_truth_discrepancy(
 
     idx = load_index(index_path)
     findings: list = []
+    truth_missing: set[str] = set()
 
     # 从 ParsedTable 提取「方法名 -> 数值列表」
     for tb in parsed_tables:
@@ -398,6 +419,7 @@ def detect_truth_discrepancy(
                 continue
             truth = local.get("truth")
             if not truth:
+                truth_missing.add(row_name)
                 continue
             cmp = compare_baseline_against_truth(row_name, values, truth)
             if cmp.get("only_lowered"):
@@ -413,8 +435,25 @@ def detect_truth_discrepancy(
                             f"最大降幅 {cmp['max_lower']}，无任何升高——"
                             f"与 ETH 实锤的 HiKGR「13 格只降不升」手法一致。"
                         ),
-                        suggestion="核对源论文真值（见 baselines.json），确认是否被逐格下调以制造优势。",
+                        suggestion="核对源论文真值（见本机真值索引），确认是否被逐格下调以制造优势。",
                         extra={"method": row_name, "cmp": cmp},
                     )
                 )
+
+    if truth_missing:
+        findings.append(
+            Finding(
+                category="truth_discrepancy",
+                severity=Severity.INFO,
+                title=f"{len(truth_missing)} 个 baseline 命中索引但真值未录入，跳过对表",
+                location="truth_fetcher",
+                evidence=(
+                    f"以下 baseline 在本地真值索引中有定位、但 truth 为 null，"
+                    f"无法逐格对表：{', '.join(sorted(truth_missing))}。"
+                    f"真值需人工录入索引（本工具不回填数值真值）。"
+                ),
+                suggestion="如需做「压基线」检测，请人工录入这些 baseline 的源论文真值后重跑。",
+                extra={"baselines": sorted(truth_missing)},
+            )
+        )
     return findings

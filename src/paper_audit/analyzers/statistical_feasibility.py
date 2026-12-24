@@ -20,7 +20,9 @@ _P_VAL_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:[eE]([-+]?\d+)|(?:\\times|×|x)\s*10\^\{?([-+]?\d+)\}?)?"
 )
 _WILCOXON_RE = re.compile(r"(?i)wilcoxon|signed[\s\-]?rank|符号秩")
-_N_RE = re.compile(r"(?i)\b(?:n|N)\s*=\s*(\d{1,4})\b|\b(\d{1,4})\s+(?:datasets|pairs|samples|instances|runs|subjects)\b")
+# 样本量只认「n=N」或「N pairs/samples/instances/runs/subjects」；刻意排除 datasets
+# （数据集数≠符号秩检验的成对样本量 n，如「10 datasets」会被误当成 n=10）。
+_N_RE = re.compile(r"(?i)\bn\s*=\s*(\d{1,4})\b|\b(\d{1,4})\s+(?:pairs|samples|instances|runs|subjects)\b")
 
 
 def _sources(workspace: Path) -> list[tuple[str, str]]:
@@ -66,7 +68,7 @@ def analyze_statistical_feasibility(workspace: Path) -> list[Finding]:
             p = _parse_p_value(m)
             if p is None:
                 continue
-            ctx = text[max(0, m.start() - 350) : min(len(text), m.end() + 120)]
+            ctx = text[max(0, m.start() - 200) : min(len(text), m.end() + 120)]
             key = (loc, p, m.group(0)[:40])
             if key in seen:
                 continue

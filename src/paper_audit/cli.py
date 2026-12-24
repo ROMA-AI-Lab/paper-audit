@@ -115,7 +115,13 @@ def _safe_cleanup(path: Path) -> bool:
         ("/usr/bin/trash", [p]),
         ("trash-put", [p]),
         ("gio", ["trash", p]),
-        ("osascript", ["-e", f'tell application "Finder" to delete POSIX file "{p}"']),
+        # 路径经 argv 传入 AppleScript，避免字符串插值被引号/反斜杠破坏
+        (
+            "osascript",
+            ["-e", "on run argv",
+             "-e", 'tell application "Finder" to delete (POSIX file (item 1 of argv))',
+             "-e", "end run", p],
+        ),
     ]
     for cmd, args in candidates:
         if shutil.which(cmd) or Path(cmd).exists():
@@ -128,8 +134,19 @@ def _safe_cleanup(path: Path) -> bool:
     return False
 
 
+def _assign_uids(findings: list) -> None:
+    """给所有 finding 赋全局稳定编号（#1..#N），报告与 review 共用同一编号。"""
+    for i, f in enumerate(findings, start=1):
+        f.uid = f"#{i}"
+
+
 def _apply_review(findings: list, review_path: Path | None) -> int:
-    """回填人工/Agent 复核结论（检出→复核→降级证据链）。"""
+    """回填人工/Agent 复核结论（检出→复核→降级证据链）。
+
+    匹配优先级：uid（全局稳定编号，推荐）→ index（全局 1-based，兼容旧写法）
+    → match（标题/位置/证据子串）→ category+match。uid 与报告里每条显示的
+    `[#n]` 一致，避免按 HIGH/MEDIUM 分组重排后 index 错位打错 finding。
+    """
     if not review_path:
         return 0
     data = json.loads(review_path.read_text(encoding="utf-8"))
@@ -138,12 +155,15 @@ def _apply_review(findings: list, review_path: Path | None) -> int:
     for rule in rules:
         status = rule.get("status", "downgraded")
         evidence = rule.get("evidence", "")
+        uid = str(rule.get("uid") or "").strip()
         idx = rule.get("index")
         match = str(rule.get("match") or "")
         cat = rule.get("category")
         for i, f in enumerate(findings, start=1):
             hit = False
-            if idx is not None and int(idx) == i:
+            if uid and f.uid == uid:
+                hit = True
+            elif idx is not None and int(idx) == i:
                 hit = True
             elif match and match in (f.title + " " + f.location + " " + f.evidence):
                 hit = True
@@ -315,6 +335,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             summary.mark("truth_fetcher_local", "skipped", "需提供 --overleaf 源码以解析 LaTeX 表格")
             summary.mark("truth_fetcher_online", "skipped", "需提供 --overleaf 源码与 --fetch-truth")
 
+        _assign_uids(summary.findings)
         applied = _apply_review(summary.findings, Path(args.review).expanduser().resolve() if args.review else None)
         if applied:
             summary.fingerprint["review_file"] = args.review

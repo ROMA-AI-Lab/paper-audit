@@ -1,0 +1,23 @@
+{
+  "_meta": {
+    "说明": "paper-audit 外部真值索引模板（示例）。复制本文件为 baselines.json 并放到用户私有路径，再在 ~/.config/paper-audit/config.yaml 里用 truth_index 指向它，或设置环境变量 PAPER_AUDIT_TRUTH_INDEX。真值索引属个人私有数据，请勿提交到公开仓库。",
+    "版本": "v1",
+    "字段说明": "method=baseline 名；cite_key=论文内引用键；title/venue/year=源论文定位；arxiv/doi=按需抓取的下载定位；truth=关键指标真值（若原论文数值为占位符则标 is_placeholder=true）；domain=所属领域；source_project=对比该项目（私有，勿外发）"
+  },
+  "domains": [],
+  "baselines": [
+    {
+      "method": "ExampleBaseline",
+      "domain": "",
+      "source_project": "",
+      "cite_key": null,
+      "title": "",
+      "venue": "",
+      "year": "",
+      "doi": "",
+      "arxiv_id": "",
+      "truth": null,
+      "note": "示例条目：truth 为 null 时，detect_truth_discrepancy 会跳过对表（诚实空转，不瞎报）"
+    }
+  ]
+}

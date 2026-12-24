@@ -200,32 +200,41 @@ def extract_all_cards(
 def judge_consistency(
     cards: list[FactCard],
     llm_caller=None,
+    batch_size: int = 100,
 ) -> list[Finding]:
     """把事实卡交给 LLM 判语义矛盾，生成 Finding。
 
     llm_caller: callable，签名 (prompt: str) -> str。若为 None，返回空（离线模式，
     只产出事实卡，不做 LLM 判断）。
 
+    分批判定（默认每批 100 张）：避免把全部事实卡塞进单个 prompt 导致超长、变贵、
+    JSON 索引错位；每批独立判定后合并，批次失败只记 INFO 不影响其余批次。
+
     返回的 Finding 用 category="text_figure_consistency"。
     """
     if llm_caller is None:
         return []
 
-    prompt = _build_judge_prompt(cards)
-    try:
-        resp = llm_caller(prompt)
-    except Exception as e:
-        return [
-            Finding(
-                category="text_figure_consistency",
-                severity=Severity.INFO,
-                title="LLM 判断失败（文本图表一致性）",
-                location="text_figure_consistency",
-                evidence=f"调用 LLM 判断时出错：{e}",
-                suggestion="检查 LLM 配置后重试。",
+    findings: list[Finding] = []
+    for start in range(0, len(cards), batch_size):
+        batch = cards[start : start + batch_size]
+        prompt = _build_judge_prompt(batch)
+        try:
+            resp = llm_caller(prompt)
+        except Exception as e:
+            findings.append(
+                Finding(
+                    category="text_figure_consistency",
+                    severity=Severity.INFO,
+                    title=f"LLM 判断失败（事实卡第 {start + 1}–{min(start + batch_size, len(cards))} 张）",
+                    location="text_figure_consistency",
+                    evidence=f"调用 LLM 判断时出错：{e}",
+                    suggestion="检查 LLM 配置后重试该批。",
+                )
             )
-        ]
-    return _parse_llm_response(resp, cards)
+            continue
+        findings.extend(_parse_llm_response(resp, batch))
+    return findings
 
 
 def _build_judge_prompt(cards: list[FactCard]) -> str:

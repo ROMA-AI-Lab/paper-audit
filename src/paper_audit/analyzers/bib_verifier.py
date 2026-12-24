@@ -202,6 +202,7 @@ def _verify_entries(
                         "select": "title,publication_year,authorships,primary_location",
                     },
                 )
+                oa_failed = r.status_code == 429 or r.status_code >= 500
                 if r.status_code == 200:
                     for item in r.json().get("results", []):
                         sim = _title_similarity(title, item.get("title") or "")
@@ -212,11 +213,14 @@ def _verify_entries(
                             ev = _eval(ca, cy, cv, sim)
                             if best_eval is None or sim > float(best_eval["title_sim"]):
                                 best_eval = ev
+                # 只要 OpenAlex 未给出确证匹配，就用 Crossref 兜底（独立源，互不依赖）
+                cr_failed = False
                 if best_eval is None:
                     r2 = client.get(
                         "https://api.crossref.org/works",
                         params={"query.title": title, "rows": 5, "select": "title,author,published,container-title"},
                     )
+                    cr_failed = r2.status_code == 429 or r2.status_code >= 500
                     if r2.status_code == 200:
                         for item in r2.json().get("message", {}).get("items", []):
                             cand = (item.get("title") or [""])[0]
@@ -228,13 +232,10 @@ def _verify_entries(
                                 ev = _eval(ca, cy, cv, sim)
                                 if best_eval is None or sim > float(best_eval["title_sim"]):
                                     best_eval = ev
-                    elif r2.status_code == 429 or r2.status_code >= 500:
-                        # 上游限流/故障：绝不当成「未检索到匹配项」，否则制造大量假 MEDIUM
-                        errors += 1
-                        continue
-                elif r.status_code == 429 or r.status_code >= 500:
-                    # OpenAlex 限流时已经走过 Crossref；若 Crossref 返回空且正常，不记错误
-                    pass
+                # 任一上游限流/故障且未命中 → 覆盖缺口，绝不判「未检索到」制造假 MEDIUM
+                if best_eval is None and (oa_failed or cr_failed):
+                    errors += 1
+                    continue
             except Exception:
                 errors += 1
                 continue
