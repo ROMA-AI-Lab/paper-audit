@@ -25,6 +25,7 @@ from .truth_fetcher import (
     lookup_local,
 )
 from .vector_prng import analyze_corpus_pdfs, analyze_vector_pdfs_and_tikz
+from .visual_table_fallback import render_bitmap_table_pages
 
 __all__ = [
     "analyze_bib_files",
@@ -50,5 +51,6 @@ __all__ = [
     "locate_source",
     "lookup_local",
     "reconstruct_bitmap_curves",
+    "render_bitmap_table_pages",
     "suggest_source_papers",
 ]

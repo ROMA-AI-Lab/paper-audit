@@ -30,6 +30,7 @@ from .analyzers import (
     extract_tables_from_pdf_dir,
     fetch_truth_for_baseline,
     reconstruct_bitmap_curves,
+    render_bitmap_table_pages,
     suggest_source_papers,
 )
 from .config import DEFAULT_THRESHOLDS, USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
@@ -240,6 +241,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                 (workdir / "bitmap_curves.json").write_text(
                     json.dumps(curves_json, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
+            # 纯位图表格视觉兜底：渲染 find_tables 读不出的表格页为 PNG，供人工/视觉大模型核对
+            f_vtf, vtf_pngs, vtf_cnt = render_bitmap_table_pages(
+                pdf_dir, workdir / "visual_forensics", cfg=proj_cfg
+            )
+            summary.visual_forensics.extend(vtf_pngs)
+            summary.findings.extend(f_vtf)
             # 收集 PDF 结果表，供「源论文对表」识别 baseline
             main_tables.extend(extract_tables_from_pdf_dir(pdf_dir, proj_cfg))
             summary.pdf_files += pdf_cnt
@@ -257,6 +264,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                          f"从内嵌位图重建 {curve_cnt} 条曲线（归一化点序列落盘 bitmap_curves.json，供正文↔图核对）",
                          count=curve_cnt)
             summary.mark("pdf_tables", "ran", count=pdf_tab_cnt)
+            summary.mark("visual_table_fallback", "ran",
+                         f"渲染 {vtf_cnt} 个疑似位图表格页为 PNG（visual_forensics/，供人工/视觉大模型核对）",
+                         count=vtf_cnt)
             summary.mark("pdf_references", "skipped" if args.offline else "ran",
                          "离线模式跳过联网核验" if args.offline else "PDF 参考文献四元组核验", count=ref_cnt)
             stat_note = "p 值理论下限/非法值核验"

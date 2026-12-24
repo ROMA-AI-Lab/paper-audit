@@ -102,6 +102,16 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
         lines.append("")
         sec += 1
 
+    if summary.visual_forensics:
+        lines.append(f"## {sec}、视觉兜底清单（疑似位图表格页）")
+        lines.append(
+            "以下页面结果表无法被文本提取，已渲染高清 PNG 供肉眼或视觉大模型核对："
+        )
+        for p in summary.visual_forensics:
+            lines.append(f"- `{p}`")
+        lines.append("")
+        sec += 1
+
     lines.append(f"## {sec}、覆盖度与运行指纹")
     if summary.coverage:
         for name, c in summary.coverage.items():

@@ -11,7 +11,7 @@ An open-source forensic toolkit that audits the **integrity, statistical plausib
 [![GitHub Stars](https://img.shields.io/github/stars/ROMA-AI-Lab/paper-audit?style=flat&logo=github&color=gold)](https://github.com/ROMA-AI-Lab/paper-audit/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-0.4.0-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
+[![Version](https://img.shields.io/badge/version-0.4.1-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
 [![AI Agent Skill](https://img.shields.io/badge/AI%20Agent-SKILL.md%20Ready-8A2BE2)](skills/paper-audit/SKILL.md)
 
 [Quickstart](#-30-second-quickstart) • [What It Detects](#-what-it-detects) • [ETH Benchmark](#-reproduce-the-eth-iclr-2027-benchmark) • [How It Works](#-how-it-works) • [AI Agent Skill](#-use-with-ai-agents) • [FAQ](#-faq)
@@ -106,6 +106,7 @@ Aligned with the ETH SRI Lab's taxonomy of paper fabrication, `paper-audit` cove
 - 🖼️ **Bitmap Diff Grading**: near-duplicate bitmaps are graded by pixel-level diff (whole-plot vs. local-difference subplots sharing axes), so shared-axis panels are downgraded to LOW with reproducible evidence instead of flooding HIGH
 - 📈 **Bitmap Curve Reconstruction**: when a PDF has zero vector curves, the engine color-separates embedded bitmap plots, traces data points, and fits ideal functions (linear/quadratic/exp/log/sigmoid) in normalized space — flagging curves that are suspiciously perfect (rasterized placeholders); reconstructed point sequences are written to `bitmap_curves.json` for text↔figure cross-checks (no OCR/OpenCV dependency)
 - 📚 **Source-Paper Ground-Truth Diffing**: instead of a private truth index, the engine lists the baselines it identified in the paper, then — once you drop their source-paper PDFs into a directory (`--source-papers`) — extracts the source tables and diffs them per-cell against the reported numbers, flagging *"only-lowered"* baselines (the ETH HiKGR signature)
+- 🖼️ **Bitmap-Table Visual Fallback**: when result tables are embedded as bitmap slices so `find_tables` extracts nothing, the engine detects those pages (a table caption with no extractable numeric table, or unusually dense digits with no table structure) and renders them as high-res PNGs into `visual_forensics/`, listed in a dedicated report section — a handoff bridge for manual or vision-LLM (VLM) review
 - 🔢 **Statistical Forensics**: Benford's law & last-digit distribution tests (thresholds configurable via `.paperaudit.yml`)
 - 💻 **Code & Artifact Forensics**: GitHub repository AST analysis, raster image checks, and Excel spreadsheet inspection
 - 📋 **Coverage, Review Status & Run Fingerprint**: every report states which analyzers ran/skipped and why, input SHA-256 hashes, effective thresholds, and supports `--review` to persist the *detect → review → downgrade evidence* chain; evidence directories are preserved by default (use `--cleanup` to move to trash)
@@ -175,6 +176,7 @@ src/paper_audit/
 │   ├── pdf_table_forensics.py      # pure-PDF table extraction via PyMuPDF find_tables
 │   ├── pdf_bitmap_forensics.py     # bitmap dHash + pixel-diff grading (shared-axis downgrade)
 │   ├── bitmap_plot_reconstruction.py # bitmap curve reconstruction + ideal-function forensics
+│   ├── visual_table_fallback.py    # render bitmap-table pages to PNG for manual/VLM review
 │   ├── text_figure_consistency.py  # fact-card extraction + --llm-cmd semantic judge
 │   ├── statistical_feasibility.py  # exact-test p-value floor / invalid p-value checks
 │   ├── statistical_forensics.py    # Benford + last-digit distribution tests
@@ -189,7 +191,7 @@ src/paper_audit/
 
 </details>
 
-### Advanced CLI Options (v0.4.0+)
+### Advanced CLI Options (v0.4.1+)
 
 ```bash
 # Full check with coverage, review-status persistence and run fingerprint
@@ -305,7 +307,7 @@ If `paper-audit` helps your lab, review workflow, or integrity research, please 
   author       = {{ROMA AI Lab}},
   title        = {paper-audit: Open-Source Forensic Integrity Auditor for Academic Papers},
   year         = {2026},
-  version      = {0.4.0},
+  version      = {0.4.1},
   url          = {https://github.com/ROMA-AI-Lab/paper-audit}
 }
 ```
