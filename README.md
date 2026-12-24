@@ -137,8 +137,6 @@ Evaluated on all 65 submissions flagged by ETH SRI Lab with strict false-positiv
 | 📋 Duplicated Submissions | **57%** (12 / 21) |
 | **Overall Recall** | **74%** (48 / 65) |
 
-> ⚠️ **Why we report 74% instead of 78%:** Earlier thresholds reached 78% recall at the cost of noisy false positives. After tightening false-positive controls, true recall is **74%**. We'd rather under-claim than mislead — holding ourselves to the exact standard we ask of the papers this tool audits.
-
 ---
 
 ## 🧠 How It Works
