@@ -11,6 +11,20 @@ ICON = {
     Severity.INFO: "🟢",
 }
 
+STATUS_BADGE = {
+    "pending": "待复核",
+    "confirmed": "已确认",
+    "downgraded": "已降级（误报/解释成立）",
+}
+
+
+def _status_text(f) -> str:
+    if getattr(f, "review_status", "pending") == "pending":
+        return ""
+    tag = STATUS_BADGE.get(f.review_status, f.review_status)
+    ev = getattr(f, "review_evidence", "")
+    return f"  \n   - **复核状态**: {tag}" + (f"；证据：{ev}" if ev else "")
+
 
 def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
     title = (
@@ -21,9 +35,16 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
     highs = [f for f in summary.findings if f.severity == Severity.HIGH]
     meds = [f for f in summary.findings if f.severity == Severity.MEDIUM]
     lows = [f for f in summary.findings if f.severity in (Severity.LOW, Severity.INFO)]
+    reviewed = [f for f in summary.findings if getattr(f, "review_status", "pending") != "pending"]
+    downgraded = [f for f in summary.findings if getattr(f, "review_status", "") == "downgraded"]
+    ran = [k for k, v in summary.coverage.items() if v.status == "ran"]
+    skipped = [k for k, v in summary.coverage.items() if v.status != "ran"]
 
     lines = [
         title,
+        "",
+        "> **边界声明**：本报告列出的是「需核实的疑点」，不是造假认定。🔴 高危＝需作者书面澄清；"
+        "「0 提取 / 0 告警」不等于无问题，请结合下方覆盖度判断本轮实际检验范围。",
         "",
         "## 一、扫描总览",
         f"- **PDF 论文源**: `{summary.pdf_source or '未提供'}`",
@@ -44,7 +65,9 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
             f"- **纯 PDF 表格取证**: `find_tables()` 提取数值表 {summary.pdf_tables_checked} 张 "
             f"（自动执行 8 类内部一致性 + 跨表一致性检测，告警需视觉复核）"
         ),
-        f"- **风险汇总**: 🔴 高危 `{len(highs)}` 项 | 🟡 待核实 `{len(meds)}` 项 | 🟠/🟢 提示 `{len(lows)}` 项",
+        f"- **风险汇总**: 🔴 高危 `{len(highs)}` 项 | 🟡 待核实 `{len(meds)}` 项 | 🟠/🟢 提示 `{len(lows)}` 项"
+        + (f" | 已复核 `{len(reviewed)}` 项（其中已降级 `{len(downgraded)}` 项）" if reviewed else ""),
+        f"- **本轮覆盖**: 已执行 `{len(ran)}` 个模块，未执行 `{len(skipped)}` 个（详见第五节覆盖度清单）",
         "",
     ]
 
@@ -59,20 +82,48 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
             lines.append(f"   - **位置**: `{f.location}`")
             lines.append(f"   - **证据**: {f.evidence}")
             lines.append(f"   - **建议**: {f.suggestion}")
+            st = _status_text(f)
+            if st:
+                lines.append(st)
         lines.append("")
 
     _emit_section("二、高危红灯（必须核查/修正）", highs)
     _emit_section("三、疑似异常（建议当面核实或视觉复核）", meds)
     _emit_section("四、低风险提示", lows)
 
+    sec = 5
     if summary.ipynb_digests:
-        lines.append("## 五、仓库 Notebook 残余指标摘要（供人工/Agent 对账）")
+        lines.append(f"## {sec}、仓库 Notebook 残余指标摘要（供人工/Agent 对账）")
         for d in summary.ipynb_digests:
             lines.append(f"- **`{d['file']}`**:")
             for sample in d["sample_metrics"][:6]:
                 lines.append(f"  - `{sample}`")
         lines.append("")
+        sec += 1
 
+    lines.append(f"## {sec}、覆盖度与运行指纹")
+    if summary.coverage:
+        for name, c in summary.coverage.items():
+            mark = "✅ ran" if c.status == "ran" else ("⏭️ skipped" if c.status == "skipped" else "⚠️ unavailable")
+            detail = f"（{c.reason}）" if c.reason else ""
+            lines.append(f"- `{name}`: {mark}，计数 {c.count}{detail}")
+    else:
+        lines.append("- 未记录覆盖度信息。")
+    fp = summary.fingerprint
+    if fp:
+        lines.append(f"- **引擎版本**: `{fp.get('engine_version', 'N/A')}` | **生成时间**: `{fp.get('generated_at', 'N/A')}`")
+        for src, info in (fp.get("inputs") or {}).items():
+            digest = info.get("sha256")
+            if digest:
+                lines.append(f"  - 输入 `{src}`: sha256 `{digest[:16]}…`，{info.get('size', 0)} bytes")
+            else:
+                lines.append(f"  - 输入 `{src}`: `{info.get('value', 'N/A')}`（非本地文件，未计算哈希）")
+        th = fp.get("thresholds") or {}
+        if th:
+            lines.append(f"- **生效阈值**: `{th}`")
+    if summary.evidence_dir:
+        lines.append(f"- **证据目录**: `{summary.evidence_dir}`（含提取的位图、JSON 结构化告警；已保留以便复现）")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -91,6 +142,13 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
             return '<p class="empty">无异常。</p>'
         parts = []
         for f in items:
+            st = ""
+            if getattr(f, "review_status", "pending") != "pending":
+                st = (
+                    f'<div class="meta"><b>复核状态：</b>{html.escape(STATUS_BADGE.get(f.review_status, f.review_status))}'
+                    + (f" — {html.escape(getattr(f, 'review_evidence', ''))}" if getattr(f, "review_evidence", "") else "")
+                    + "</div>"
+                )
             parts.append(
                 f"""<div class="card {badge_cls}">
   <div class="card-head">
@@ -100,9 +158,20 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
   <div class="meta"><b>位置：</b><code>{html.escape(f.location)}</code></div>
   <div class="meta"><b>证据：</b>{html.escape(f.evidence)}</div>
   <div class="meta"><b>建议：</b>{html.escape(f.suggestion)}</div>
+  {st}
 </div>"""
             )
         return "\n".join(parts)
+
+    cov_rows = "\n".join(
+        f"<li><code>{html.escape(k)}</code>: {html.escape(v.status)} ({v.count}) {html.escape(v.reason)}</li>"
+        for k, v in summary.coverage.items()
+    ) or "<li>未记录覆盖度信息。</li>"
+    fp = summary.fingerprint
+    fp_line = (
+        f"引擎 {html.escape(str(fp.get('engine_version', 'N/A')))} · "
+        f"生成于 {html.escape(str(fp.get('generated_at', 'N/A')))}"
+    ) if fp else ""
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -122,12 +191,14 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
   .badge {{ display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px; margin-right: 8px; background: #f3f4f6; }}
   .badge.high {{ background: #fee2e2; color: #991b1b; }} .badge.med {{ background: #fef3c7; color: #92400e; }}
   .meta {{ font-size: 14px; margin-top: 4px; color: #374151; }}
+  .note {{ background: #f9fafb; border-left: 4px solid #6b7280; padding: 10px 14px; font-size: 13px; }}
   code {{ background: #f3f4f6; padding: 1px 5px; border-radius: 3px; font-size: 13px; }}
   .empty {{ color: #6b7280; font-size: 14px; }}
 </style>
 </head>
 <body>
   <h1>{html.escape(title)}</h1>
+  <p class="note"><b>边界声明：</b>本报告列出的是「需核实的疑点」，不是造假认定。🔴 高危＝需作者书面澄清；「0 提取 / 0 告警」不等于无问题，请结合覆盖度判断实际检验范围。</p>
   <p class="meta"><b>PDF 论文源：</b><code>{html.escape(summary.pdf_source or "未提供")}</code><br/>
   <b>Overleaf / 源码源：</b><code>{html.escape(summary.overleaf_source or "未提供")}</code><br/>
   <b>GitHub / 代码源：</b><code>{html.escape(summary.github_source or "未提供")}</code><br/>
@@ -144,5 +215,9 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
   {_cards(meds, "med")}
   <h2>三、低风险提示</h2>
   {_cards(lows, "low")}
+  <h2>四、覆盖度与运行指纹</h2>
+  <p class="meta">{fp_line}</p>
+  <ul>{cov_rows}</ul>
+  {'<p class="meta"><b>证据目录：</b><code>' + html.escape(summary.evidence_dir or '') + '</code></p>' if summary.evidence_dir else ''}
 </body>
 </html>"""

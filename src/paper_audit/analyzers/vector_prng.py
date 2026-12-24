@@ -986,7 +986,7 @@ def analyze_vector_pdfs_and_tikz(
     return findings, len(pdf_files), total_curves, total_scatters, total_bands
 
 
-def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97) -> list[Finding]:
+def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97, cfg=None) -> list[Finding]:
     """
     跨论文 PDF 语料库扫描（覆盖 ETH 的 Copied Curves 与 Duplicated / Sibling Submissions）：
     为目录内所有 PDF 的矢量曲线计算线性缩放不变指纹，批量检出跨论文曲线抄袭或共享实验图。
@@ -1053,7 +1053,7 @@ def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97) -> list[Finding]
     try:
         from .pdf_bitmap_forensics import analyze_corpus_bitmaps
 
-        findings.extend(analyze_corpus_bitmaps(pdf_dir))
+        findings.extend(analyze_corpus_bitmaps(pdf_dir, cfg=cfg))
     except Exception:
         pass
 

@@ -285,12 +285,32 @@ def _parse_llm_response(resp: str, cards: list[FactCard]) -> list[Finding]:
 
 # ── 独立分析入口 ──────────────────────────────────────────
 
+def build_llm_caller(cmd: str):
+    """用外部命令构造可插拔 LLM 判断器（prompt 走 stdin，stdout 返回 JSON）。
+
+    例：--llm-cmd 'python3 my_llm.py' 或 --llm-cmd 'jq -Rs .'
+    """
+    import subprocess
+
+    def _call(prompt: str) -> str:
+        proc = subprocess.run(
+            cmd, shell=True, input=prompt, text=True, capture_output=True, timeout=120
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"LLM 命令退出码 {proc.returncode}: {proc.stderr[:300]}")
+        return proc.stdout
+
+    return _call
+
+
 def analyze_text_figure_consistency(
     workspace: Path,
     cfg=None,
     llm_caller=None,
+    parsed_tables: list | None = None,
+    fact_card_limit: int = 200,
 ) -> tuple[list[Finding], int]:
-    """扫描目录下所有 .tex，抽事实卡，可选调 LLM 判语义矛盾。
+    """扫描目录下所有 .tex，抽事实卡（正文声称 + 表格数值），可选调 LLM 判语义矛盾。
 
     返回 (findings, fact_card_count)。
     - 无 llm_caller：离线模式，只产 INFO 级 finding 报告「已抽 N 张事实卡」，
@@ -320,6 +340,8 @@ def analyze_text_figure_consistency(
         rel = str(tex_path.relative_to(workspace))
         text = tex_path.read_text(encoding="utf-8", errors="ignore")
         all_cards.extend(extract_claim_cards(text, location=rel))
+    if parsed_tables:
+        all_cards.extend(extract_table_cards(parsed_tables))
 
     findings: list[Finding] = []
     if not all_cards:
@@ -338,7 +360,7 @@ def analyze_text_figure_consistency(
                     "暂不判定语义矛盾。可在调用时注入 llm_caller 以自动判定。"
                 ),
                 suggestion="配置 LLM 后重跑，或人工核对以下声称与图表数据。",
-                extra={"fact_cards": [c.to_dict() for c in all_cards[:50]]},
+                extra={"fact_cards": [c.to_dict() for c in all_cards[:fact_card_limit]]},
             )
         )
         return findings, len(all_cards)

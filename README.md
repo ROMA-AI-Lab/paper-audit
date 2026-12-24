@@ -97,12 +97,15 @@ Aligned with the ETH SRI Lab's taxonomy of paper fabrication, `paper-audit` cove
 | 🔁 **Copied Curves** | Duplicate or affinely rescaled curves within or across papers | Detrended-residual correlation (invariant to any $a \cdot y + b$ transform) + corpus-level bitmap dHash matching |
 | ✏️ **Sweeping Wins** | Proposed method "always beats every baseline, by a hair" | Statistical test for suspiciously consistent marginal victories |
 | 🧮 **Table Arithmetic** | `Avg`/`Mean` mismatches; impossible discrete ratios | GRIM test, discrete-grid feasibility, P/R/F1 closure, last-digit $\chi^2$, cross-row collisions |
-| 🗣️ **Text ↔ Figure Lies** | Claims in prose that contradict the actual plots or tables | Code-extracted "fact cards" + pluggable LLM semantic contradiction judge |
+| 🗣️ **Text ↔ Figure Lies** | Claims in prose that contradict the actual plots or tables | Code-extracted "fact cards" (claims + tables) + pluggable `--llm-cmd` semantic contradiction judge |
+| 🧪 **Impossible p-Values** | p-values below the exact-test floor (e.g. Wilcoxon $2/2^n$) or out of range | Text-level p-value + sample-size extraction and exact feasibility checks |
 
 **Plus built-in white-box & metadata forensics:**
-- 📚 **Hallucinated References**: `bib ↔ \cite` cross-checking + live OpenAlex / Crossref verification
-- 🔢 **Statistical Forensics**: Benford's law & last-digit distribution tests
+- 📚 **Reference Four-Tuple Verification**: title + first author + year + venue against OpenAlex/Crossref, for both `.bib` and PDF `REFERENCES` sections; misattributed citations (same title, wrong authors/year) are flagged HIGH, while upstream 429/5xx is reported as an explicit coverage gap — never as "reference not found"
+- 🖼️ **Bitmap Diff Grading**: near-duplicate bitmaps are graded by pixel-level diff (whole-plot vs. local-difference subplots sharing axes), so shared-axis panels are downgraded to LOW with reproducible evidence instead of flooding HIGH
+- 🔢 **Statistical Forensics**: Benford's law & last-digit distribution tests (thresholds configurable via `.paperaudit.yml`)
 - 💻 **Code & Artifact Forensics**: GitHub repository AST analysis, raster image checks, and Excel spreadsheet inspection
+- 📋 **Coverage, Review Status & Run Fingerprint**: every report states which analyzers ran/skipped and why, input SHA-256 hashes, effective thresholds, and supports `--review` to persist the *detect → review → downgrade evidence* chain; evidence directories are preserved by default (use `--cleanup` to move to trash)
 
 ---
 
@@ -164,8 +167,9 @@ src/paper_audit/
 │   ├── truth_fetcher.py            # external ground-truth index + on-demand fetcher
 │   ├── table_forensics.py          # LaTeX table arithmetic + GRIM + collisions
 │   ├── pdf_table_forensics.py      # pure-PDF table extraction via PyMuPDF find_tables
-│   ├── pdf_bitmap_forensics.py     # cross-paper bitmap dHash matching
-│   ├── text_figure_consistency.py  # fact-card extraction + LLM semantic judge
+│   ├── pdf_bitmap_forensics.py     # bitmap dHash + pixel-diff grading (shared-axis downgrade)
+│   ├── text_figure_consistency.py  # fact-card extraction + --llm-cmd semantic judge
+│   ├── statistical_feasibility.py  # exact-test p-value floor / invalid p-value checks
 │   ├── statistical_forensics.py    # Benford + last-digit distribution tests
 │   ├── sweeping_win.py             # suspicious marginal-victory detection
 │   ├── bib_verifier.py             # hallucinated-reference verification
@@ -177,6 +181,31 @@ src/paper_audit/
 ```
 
 </details>
+
+### Advanced CLI Options (v0.3.3+)
+
+```bash
+# Full check with coverage, review-status persistence and run fingerprint
+paper-audit check --pdf paper.pdf --json audit.json --out report.md
+# Evidence directory is kept by default; --cleanup moves it to the OS trash
+
+# Plug in your own LLM as the semantic contradiction judge (prompt on stdin, JSON on stdout)
+paper-audit check --overleaf ./paper_src --llm-cmd 'python3 my_llm_judge.py'
+
+# Opt into online baseline ground-truth lookup (off by default to avoid rate limits)
+paper-audit check --overleaf ./paper_src --fetch-truth --max-truth 10
+
+# Persist manual/Agent review decisions (detect → review → downgrade evidence)
+paper-audit check --pdf paper.pdf --review review.json
+# review.json: {"rules": [{"index": 1, "status": "downgraded", "evidence": "..."}]}
+
+# Tune detector thresholds via .paperaudit.yml
+# thresholds:
+#   bib_title_similarity: 0.86
+#   bitmap_local_diff_low: 0.08
+```
+
+> **Boundary:** `paper-audit` is an **疑点生成器 (suspicion generator), not a fabrication detector**. 🔴 HIGH means *"requires written clarification from the authors"*, not *"fraud confirmed"*. A `0` extraction count or `0` alert never means "clean" — always read the coverage section and supplement with visual/manual checks (especially when result tables are embedded as bitmaps).
 
 ---
 
@@ -209,6 +238,7 @@ Install and configure `paper-audit` for me. Do not ask me to fork or clone anyth
 4. Adopt its default strict posture — "宁可错杀一千，绝不漏掉一个" (better to over-flag than to miss one):
    report every suspicious point first; downgrade a finding only with reproducible evidence;
    never skip coverage blocks when the engine extracts 0 curves or 0 tables.
+   Critical boundary: this tool is a *suspicion generator*, not a fraud verdict — HIGH means "needs author clarification", and 0 alerts never means "clean"; always read the coverage section and do visual/manual checks for bitmap-only tables and p-values.
 5. Report back the installed version, the skill file path, and the result of `paper-audit --help`.
 ```
 
@@ -225,7 +255,7 @@ Install and configure `paper-audit` for me. Do not ask me to fork or clone anyth
    （按你的操作系统调整命令）
 2. 从解压出的 paper-audit-main 目录安装 CLI：优先 `uv tool install --force /tmp/paper-audit-src/paper-audit-main`，没有 uv 就用 `pip install`，然后运行 `paper-audit --version` 验证。
 3. 把解压目录里的 skills/paper-audit/SKILL.md 复制到你自己的技能目录（如 ~/.claude/skills/paper-audit/SKILL.md、~/.workbuddy/skills/paper-audit/SKILL.md 或等价位置），以后每次审计论文都遵守它。
-4. 默认启用严格档「宁可错杀一千，绝不漏掉一个」：可疑点先报，判误报必须给可复现证据；引擎提取到 0 条曲线或 0 张表时不得跳过覆盖清单，要走视觉兜底与手工复算。
+4. 默认启用严格档「宁可错杀一千，绝不漏掉一个」：可疑点先报，判误报必须给可复现证据；引擎提取到 0 条曲线或 0 张表时不得跳过覆盖清单，要走视觉兜底与手工复算。重要边界：本工具是「疑点生成器」而非「造假鉴定器」，🔴 高危＝需作者书面澄清，0 告警绝不等于没问题；必须看覆盖度章节，位图表格与 p 值须人工视觉/复算补位。
 5. 完成后回报版本号、技能文件路径和 `paper-audit --help` 的自检结果。
 ```
 
@@ -241,7 +271,7 @@ Install and configure `paper-audit` for me. Do not ask me to fork or clone anyth
 No. AI text detectors are notoriously unreliable for non-native English researchers. `paper-audit` focuses strictly on **data, figure, table, and citation integrity** — verifiable mathematical and forensic signals.
 
 **Can I audit a paper if I only have the PDF (no LaTeX or code)?**  
-Yes. Pass any local PDF, OpenReview URL, or arXiv link to `paper-audit check --pdf ...`. Vector curve PRNG forensics, PDF table extraction, bitmap dHash matching, and text-figure checks all work directly on PDFs. Providing Overleaf or GitHub links unlocks additional white-box checks (LaTeX tables, AST code tracing, Excel files).
+Yes. Pass any local PDF, OpenReview URL, or arXiv link to `paper-audit check --pdf ...`. Vector curve PRNG forensics, PDF table extraction, bitmap diff-graded matching, PDF reference four-tuple verification, and statistical p-value feasibility checks all work directly on PDFs. Providing Overleaf or GitHub links unlocks additional white-box checks (LaTeX tables, AST code tracing, Excel files, local baseline ground-truth diffing, and `--llm-cmd` semantic contradiction judging). Note that bitmap-only result tables cannot be text-extracted for p-values — the coverage section will say so explicitly, and those must be checked visually.
 
 **Does `paper-audit` judge whether a paper's scientific idea is "good"?**  
 Never. **Scope guardrail:** this project audits *integrity*, not research quality. It only checks whether the reported numbers, curves, and references are internally consistent and authentic.

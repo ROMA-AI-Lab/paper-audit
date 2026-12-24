@@ -57,13 +57,14 @@ def _benford_chi2(digits: list[int]) -> float | None:
 def detect_benford(
     parsed_tables: list,
     min_samples: int = 30,
-    chi2_threshold: float = 15.5,  # df=8, p<0.05
+    chi2_threshold: float | None = None,  # 默认 15.5 (df=8, p<0.05)，可由 .paperaudit.yml 覆盖
 ) -> list[Finding]:
-    """检测表格数值的首位数字分布是否偏离 Benford 定律。
+    """检测表格数值的首位数字分布是否偏离 Benford 定律。"""
+    from ..config import ProjectConfig
 
-    chi2 超过阈值说明分布显著偏离（可能是人工捏造）；但也可能只是「数据量级单一」
-    导致的天然偏离，因此建议人工复核，不直接定罪。
-    """
+    if chi2_threshold is None:
+        chi2_threshold = ProjectConfig().threshold("benford_chi2")
+
     findings: list[Finding] = []
     all_nums: list[float] = []
     for tb in parsed_tables:
@@ -91,7 +92,7 @@ def detect_benford(
             evidence=(
                 f"共 {n} 个非零数值，首位数字分布为 "
                 + ", ".join(f"{d}→{pct:.1%}" for d, pct in zip(range(1, 10), obs_pct))
-                + f"，与 Benford 分布卡方统计量 χ²={chi2:.1f}（df=8，p<0.05 阈值 15.5）。"
+                + f"，与 Benford 分布卡方统计量 χ²={chi2:.1f}（df=8，p<0.05 阈值 {chi2_threshold:.1f}）。"
             ),
             suggestion=(
                 "Benford 偏离可能是人工捏造，也可能仅是数据量级单一所致；"
@@ -105,13 +106,14 @@ def detect_benford(
 def detect_last_digit(
     parsed_tables: list,
     min_samples: int = 30,
-    bias_threshold: float = 0.25,
+    bias_threshold: float | None = None,
 ) -> list[Finding]:
-    """检测末位数字分布是否异常集中（人为凑数的痕迹）。
+    """检测末位数字分布是否异常集中（人为凑数的痕迹）。"""
+    from ..config import ProjectConfig
 
-    真实数据末位数字应近似均匀（各 ~10%）；若某末位数字占比 >25%（显著偏高），
-    说明可能是手动凑数或四舍五入系统偏差。
-    """
+    if bias_threshold is None:
+        bias_threshold = ProjectConfig().threshold("last_digit_bias")
+
     findings: list[Finding] = []
     all_nums: list[float] = []
     for tb in parsed_tables:

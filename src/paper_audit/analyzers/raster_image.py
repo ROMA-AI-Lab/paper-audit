@@ -40,7 +40,7 @@ def _extract_software_tag(img: Image.Image) -> str:
 
 
 def analyze_raster_images(
-    workspace: Path, cfg: ProjectConfig | None = None
+    workspace: Path, cfg: ProjectConfig | None = None, check_duplicates: bool = True
 ) -> tuple[list[Finding], list[str]]:
     cfg = cfg or ProjectConfig()
     findings: list[Finding] = []
@@ -74,7 +74,7 @@ def analyze_raster_images(
                         )
                     )
 
-                if img.width >= 120 and img.height >= 120:
+                if check_duplicates and img.width >= 120 and img.height >= 120:
                     h_orig = _dhash(img)
                     h_fliph = _dhash(img.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
                     h_flipv = _dhash(img.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
@@ -83,7 +83,7 @@ def analyze_raster_images(
         except Exception:
             continue
 
-    for i in range(len(hashes)):
+    for i in range(len(hashes) if check_duplicates else 0):
         rel_a, ha, _, _, _ = hashes[i]
         for j in range(i + 1, len(hashes)):
             rel_b, hb, hb_fh, hb_fv, hb_r180 = hashes[j]

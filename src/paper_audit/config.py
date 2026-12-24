@@ -8,12 +8,28 @@ import yaml
 
 USER_CONFIG_PATH = Path.home() / ".config" / "paper-audit" / "config.yaml"
 
+# 可调阈值默认值（集中在 .paperaudit.yml 的 thresholds 段覆盖）
+DEFAULT_THRESHOLDS: dict[str, float] = {
+    "bib_title_similarity": 0.86,      # 引文标题相似度下限
+    "bitmap_dhash_hamming": 2.0,       # 篇内位图重复 dHash 汉明距离上限
+    "bitmap_corpus_hamming": 8.0,      # 跨论文位图重复 dHash(16) 汉明距离上限
+    "bitmap_hf_ratio": 0.03,           # 位图高频能量占比下限（越低越平滑）
+    "bitmap_interior_identical": 0.01, # 内部差异占比：低于此值判真重复
+    "bitmap_local_diff_low": 0.08,     # 整图差异占比：低于此判同组子图/局部差异（降级 LOW）
+    "benford_chi2": 15.5,              # Benford 卡方阈值 (df=8, p<0.05)
+    "last_digit_bias": 0.25,           # 末位数字集中度阈值
+}
+
 
 @dataclass
 class ProjectConfig:
     schematic_files: list[str] = field(default_factory=list)
     ignore_paths: list[str] = field(default_factory=list)
     dataset_sample_sizes: dict[str, int] = field(default_factory=dict)
+    thresholds: dict[str, float] = field(default_factory=dict)
+
+    def threshold(self, key: str) -> float:
+        return float(self.thresholds.get(key, DEFAULT_THRESHOLDS.get(key, 0.0)))
 
     def is_schematic(self, rel_path: str) -> bool:
         norm = rel_path.replace("\\", "/").lstrip("./")
@@ -63,6 +79,11 @@ def load_project_config(search_dirs: list[Path], explicit_file: Path | None = No
         for k, v in (data.get("dataset_sample_sizes") or {}).items():
             try:
                 merged.dataset_sample_sizes[str(k).lower().strip()] = int(v)
+            except (TypeError, ValueError):
+                continue
+        for k, v in (data.get("thresholds") or {}).items():
+            try:
+                merged.thresholds[str(k).strip()] = float(v)
             except (TypeError, ValueError):
                 continue
     return merged

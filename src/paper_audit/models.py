@@ -12,6 +12,12 @@ class Severity(str, Enum):
     INFO = "INFO"
 
 
+class ReviewStatus(str, Enum):
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    DOWNGRADED = "downgraded"
+
+
 @dataclass
 class Finding:
     category: str
@@ -21,11 +27,23 @@ class Finding:
     evidence: str
     suggestion: str
     extra: dict[str, Any] = field(default_factory=dict)
+    review_status: str = "pending"
+    review_evidence: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["severity"] = self.severity.value
         return d
+
+
+@dataclass
+class CoverageEntry:
+    status: str = "skipped"  # ran | skipped | unavailable
+    reason: str = ""
+    count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass
@@ -47,6 +65,12 @@ class AuditSummary:
     ipynb_digests: list[dict[str, Any]] = field(default_factory=list)
     repo_key_files: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    coverage: dict[str, CoverageEntry] = field(default_factory=dict)
+    fingerprint: dict[str, Any] = field(default_factory=dict)
+    evidence_dir: str | None = None
+
+    def mark(self, module: str, status: str, reason: str = "", count: int = 0) -> None:
+        self.coverage[module] = CoverageEntry(status=status, reason=reason, count=count)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +90,9 @@ class AuditSummary:
                 "bib_entries_checked": self.bib_entries_checked,
                 "py_files_checked": self.py_files_checked,
             },
+            "fingerprint": self.fingerprint,
+            "coverage": {k: v.to_dict() for k, v in self.coverage.items()},
+            "evidence_dir": self.evidence_dir,
             "image_files": self.image_files,
             "ipynb_digests": self.ipynb_digests,
             "repo_key_files": self.repo_key_files,

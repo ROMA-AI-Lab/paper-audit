@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__
@@ -13,17 +16,23 @@ from .analyzers import (
     analyze_corpus_pdfs,
     analyze_excel_files,
     analyze_latex_tables,
+    analyze_pdf_references,
     analyze_pdf_tables,
     analyze_raster_images,
     analyze_repo,
+    analyze_statistical_feasibility,
     analyze_text_figure_consistency,
     analyze_vector_pdfs_and_tikz,
+    build_llm_caller,
+    detect_truth_discrepancy,
+    extract_baselines_from_tex,
+    fetch_truth_for_baseline,
 )
-from .config import USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
+from .config import DEFAULT_THRESHOLDS, USER_CONFIG_PATH, load_project_config, load_user_config, save_user_config
 from .eth_benchmark import run_eth_benchmark
 from .fetchers import FetchError, fetch_github, fetch_overleaf, fetch_pdf
 from .models import AuditSummary
-from .report import render_html, render_markdown
+from .report import ICON, render_html, render_markdown
 
 
 def cmd_init(_args: argparse.Namespace) -> int:
@@ -47,6 +56,106 @@ def cmd_init(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _sha256_file(path: Path) -> tuple[str, int]:
+    h = hashlib.sha256()
+    size = 0
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+            size += len(chunk)
+    return h.hexdigest(), size
+
+
+def _fingerprint(sources: list[tuple[str, object]], cfg) -> dict:
+    inputs: dict[str, dict] = {}
+    for label, src in sources:
+        if isinstance(src, Path) and src.is_file():
+            digest, size = _sha256_file(src)
+            inputs[label] = {"sha256": digest, "size": size}
+        else:
+            inputs[label] = {"value": str(src), "sha256": None, "size": None}
+    return {
+        "engine_version": __version__,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "inputs": inputs,
+        "thresholds": {**DEFAULT_THRESHOLDS, **cfg.thresholds},
+    }
+
+
+def _extract_pdf_images(pdf_dir: Path, out_dir: Path) -> int:
+    """把 PDF 内嵌位图落盘，供栅格元数据/哈希重复检测复用。"""
+    import pymupdf
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for pdf_path in sorted(pdf_dir.rglob("*.pdf")):
+        try:
+            doc = pymupdf.open(pdf_path)
+        except Exception:
+            continue
+        with doc:
+            for pno, page in enumerate(doc, start=1):
+                for im in page.get_images(full=True):
+                    xref = im[0]
+                    try:
+                        info = doc.extract_image(xref)
+                    except Exception:
+                        continue
+                    target = out_dir / f"{pdf_path.stem}_p{pno:02d}_x{xref}.{info['ext']}"
+                    if not target.exists():
+                        target.write_bytes(info["image"])
+                        count += 1
+    return count
+
+
+def _safe_cleanup(path: Path) -> bool:
+    """优先使用系统回收站（不硬删），失败则保留并提示用户自行清理。"""
+    p = str(path)
+    candidates = [
+        ("/usr/bin/trash", [p]),
+        ("trash-put", [p]),
+        ("gio", ["trash", p]),
+        ("osascript", ["-e", f'tell application "Finder" to delete POSIX file "{p}"']),
+    ]
+    for cmd, args in candidates:
+        if shutil.which(cmd) or Path(cmd).exists():
+            try:
+                r = subprocess.run([cmd, *args], capture_output=True, text=True, timeout=30)
+                if r.returncode == 0:
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def _apply_review(findings: list, review_path: Path | None) -> int:
+    """回填人工/Agent 复核结论（检出→复核→降级证据链）。"""
+    if not review_path:
+        return 0
+    data = json.loads(review_path.read_text(encoding="utf-8"))
+    rules = data if isinstance(data, list) else data.get("rules", [])
+    applied = 0
+    for rule in rules:
+        status = rule.get("status", "downgraded")
+        evidence = rule.get("evidence", "")
+        idx = rule.get("index")
+        match = str(rule.get("match") or "")
+        cat = rule.get("category")
+        for i, f in enumerate(findings, start=1):
+            hit = False
+            if idx is not None and int(idx) == i:
+                hit = True
+            elif match and match in (f.title + " " + f.location + " " + f.evidence):
+                hit = True
+            elif cat and f.category == cat and (not match or match in f.location):
+                hit = True
+            if hit:
+                f.review_status = status
+                f.review_evidence = evidence
+                applied += 1
+    return applied
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     if not args.pdf and not args.overleaf and not args.github:
         print("错误: 至少需要提供 --pdf、--overleaf 或 --github 之一。", file=sys.stderr)
@@ -62,6 +171,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         pdf_source=args.pdf,
         overleaf_source=args.overleaf,
         github_source=args.github,
+        evidence_dir=str(workdir),
     )
 
     try:
@@ -69,38 +179,75 @@ def cmd_check(args: argparse.Namespace) -> int:
         ol_dir: Path | None = None
         gh_dir: Path | None = None
         cfg_dirs: list[Path] = []
+        sources: list[tuple[str, object]] = []
 
         if args.pdf:
             pdf_dir = fetch_pdf(args.pdf, workdir / "pdf")
             cfg_dirs.append(pdf_dir)
+            sources.append(("pdf", args.pdf))
         if args.overleaf:
             ol_dir = fetch_overleaf(args.overleaf, workdir / "paper")
             cfg_dirs.append(ol_dir)
+            sources.append(("overleaf", args.overleaf))
         if args.github:
             gh_dir = fetch_github(args.github, workdir / "repo")
             cfg_dirs.append(gh_dir)
+            sources.append(("github", args.github))
 
         explicit_cfg = Path(args.config).expanduser().resolve() if args.config else None
         proj_cfg = load_project_config(cfg_dirs, explicit_file=explicit_cfg)
+        summary.fingerprint = _fingerprint(sources, proj_cfg)
+        max_check = int(args.max_bib_check)
+        llm_caller = build_llm_caller(args.llm_cmd) if args.llm_cmd else None
 
         if pdf_dir:
             f_vec, pdf_cnt, c_cnt, s_cnt, b_cnt = analyze_vector_pdfs_and_tikz(pdf_dir, cfg=proj_cfg)
             f_pdf_tab, pdf_tab_cnt = analyze_pdf_tables(pdf_dir, cfg=proj_cfg)
+            f_ref, ref_cnt = analyze_pdf_references(pdf_dir, offline=args.offline, max_check=max_check, cfg=proj_cfg)
+            f_stat = analyze_statistical_feasibility(pdf_dir)
+            img_dir = workdir / "extracted_pdf_images"
+            extracted = _extract_pdf_images(pdf_dir, img_dir)
+            # PDF 内嵌位图重复由 pdf_bitmap（含逐像素差分）负责，这里只查软件元数据，避免叠加误报
+            f_raster, img_list = analyze_raster_images(img_dir, cfg=proj_cfg, check_duplicates=False)
             summary.pdf_files += pdf_cnt
             summary.vector_curves_extracted += c_cnt
             summary.scatter_groups_extracted += s_cnt
             summary.error_bands_extracted += b_cnt
             summary.pdf_tables_checked += pdf_tab_cnt
             summary.tables_checked += pdf_tab_cnt
-            summary.findings.extend(f_vec + f_pdf_tab)
+            summary.bib_entries_checked += ref_cnt
+            summary.image_files.extend([f"extracted_pdf_images/{p}" for p in img_list])
+            summary.findings.extend(f_vec + f_pdf_tab + f_ref + f_stat + f_raster)
+            summary.mark("vector_and_bitmap_forensics", "ran", count=c_cnt + s_cnt + b_cnt)
+            summary.mark("pdf_tables", "ran", count=pdf_tab_cnt)
+            summary.mark("pdf_references", "skipped" if args.offline else "ran",
+                         "离线模式跳过联网核验" if args.offline else "PDF 参考文献四元组核验", count=ref_cnt)
+            stat_note = "p 值理论下限/非法值核验"
+            if not f_stat and pdf_tab_cnt == 0:
+                stat_note = "文本中未提取到 p 值（表格可能为位图，须按清单⑤视觉/手工复算）"
+            summary.mark("statistical_feasibility", "ran", stat_note, count=len(f_stat))
+            summary.mark("raster_images", "ran", f"从 PDF 提取内嵌位图 {extracted} 张（仅元数据，重复检测已由 pdf_bitmap 覆盖）",
+                         count=len(img_list))
 
         if ol_dir:
             f_vec, pdf_cnt, c_cnt, s_cnt, b_cnt = analyze_vector_pdfs_and_tikz(ol_dir, cfg=proj_cfg)
             f_img, img_list = analyze_raster_images(ol_dir, cfg=proj_cfg)
             f_xls, xls_cnt = analyze_excel_files(ol_dir, cfg=proj_cfg)
             f_tab, tex_cnt, tab_cnt = analyze_latex_tables(ol_dir, cfg=proj_cfg)
-            f_bib, bib_cnt = analyze_bib_files(ol_dir, offline=args.offline)
-            f_tfc, tfc_cnt = analyze_text_figure_consistency(ol_dir, cfg=proj_cfg)
+            f_bib, bib_cnt = analyze_bib_files(ol_dir, offline=args.offline, max_check=max_check, cfg=proj_cfg)
+            # 收集 ParsedTable 供事实卡与基线真值对表
+            parsed_tables: list = []
+            from .analyzers.table_forensics import _parse_latex_tables_from_text
+            for tex_path in sorted(ol_dir.rglob("*.tex")):
+                rel = str(tex_path.relative_to(ol_dir))
+                parsed_tables.extend(
+                    _parse_latex_tables_from_text(rel, tex_path.read_text(encoding="utf-8", errors="ignore"))
+                )
+            f_tfc, tfc_cnt = analyze_text_figure_consistency(
+                ol_dir, cfg=proj_cfg, llm_caller=llm_caller, parsed_tables=parsed_tables
+            )
+            f_ref, ref_cnt = analyze_pdf_references(ol_dir, offline=args.offline, max_check=max_check, cfg=proj_cfg)
+            f_stat = analyze_statistical_feasibility(ol_dir)
 
             summary.pdf_files += pdf_cnt
             summary.vector_curves_extracted += c_cnt
@@ -108,22 +255,70 @@ def cmd_check(args: argparse.Namespace) -> int:
             summary.error_bands_extracted += b_cnt
             summary.tex_files += tex_cnt
             summary.tables_checked += tab_cnt
-            summary.bib_entries_checked += bib_cnt
+            summary.bib_entries_checked += bib_cnt + ref_cnt
             summary.excel_files += xls_cnt
             summary.image_files.extend([f"paper/{p}" for p in img_list])
-            summary.findings.extend(f_vec + f_img + f_xls + f_tab + f_bib + f_tfc)
+            summary.findings.extend(f_vec + f_img + f_xls + f_tab + f_bib + f_tfc + f_ref + f_stat)
+            summary.mark("vector_and_bitmap_forensics", "ran", count=c_cnt + s_cnt + b_cnt)
+            summary.mark("latex_tables", "ran", count=tab_cnt)
+            summary.mark("bib_verifier", "skipped" if args.offline else "ran",
+                         "离线模式跳过联网核验" if args.offline else "四元组核验", count=bib_cnt)
+            summary.mark("pdf_references", "skipped" if args.offline else "ran",
+                         "离线模式跳过联网核验" if args.offline else "PDF 参考文献四元组核验", count=ref_cnt)
+            summary.mark("text_figure_consistency", "ran",
+                         "LLM 语义判断已启用" if llm_caller else "离线事实卡模式（未注入 --llm-cmd，不判语义矛盾）",
+                         count=tfc_cnt)
+            summary.mark("statistical_feasibility", "ran", "p 值理论下限/非法值核验", count=len(f_stat))
+            summary.mark("raster_images", "ran", count=len(img_list))
+            summary.mark("excel_files", "ran", count=xls_cnt)
+
+            # 本地真值索引对表（零网络）
+            f_truth = detect_truth_discrepancy(parsed_tables)
+            summary.findings.extend(f_truth)
+            summary.mark("truth_fetcher_local", "ran", "本地基线真值索引对表", count=len(f_truth))
+
+            # 按需联网溯源（显式开启，防反爬与慢请求）
+            if args.fetch_truth:
+                tex_all = "\n".join(
+                    p.read_text(encoding="utf-8", errors="ignore") for p in sorted(ol_dir.rglob("*.tex"))
+                )
+                baselines = extract_baselines_from_tex(tex_all)[: args.max_truth]
+                located = 0
+                for m in baselines:
+                    try:
+                        hit = fetch_truth_for_baseline(m)
+                        if hit.found:
+                            located += 1
+                    except Exception:
+                        continue
+                summary.mark("truth_fetcher_online", "ran", f"联网溯源 {len(baselines)} 个基线，定位 {located} 个",
+                             count=located)
+            else:
+                summary.mark("truth_fetcher_online", "skipped", "需 --fetch-truth 开启联网基线溯源")
 
         if gh_dir:
             f_repo, py_cnt, nb_digests, key_files = analyze_repo(gh_dir, cfg=proj_cfg)
             f_repo_xls, repo_xls_cnt = analyze_excel_files(gh_dir, cfg=proj_cfg)
             f_repo_img, repo_imgs = analyze_raster_images(gh_dir, cfg=proj_cfg)
-
             summary.py_files_checked += py_cnt
             summary.excel_files += repo_xls_cnt
             summary.ipynb_digests.extend(nb_digests)
             summary.repo_key_files.extend(key_files)
             summary.image_files.extend([f"repo/{p}" for p in repo_imgs])
             summary.findings.extend(f_repo + f_repo_xls + f_repo_img)
+            summary.mark("repo_ast", "ran", count=py_cnt)
+            summary.mark("repo_excel", "ran", count=repo_xls_cnt)
+            summary.mark("repo_raster", "ran", count=len(repo_imgs))
+
+        if not ol_dir:
+            summary.mark("text_figure_consistency", "skipped", "需提供 --overleaf 源码以抽取正文事实卡")
+            summary.mark("truth_fetcher_local", "skipped", "需提供 --overleaf 源码以解析 LaTeX 表格")
+            summary.mark("truth_fetcher_online", "skipped", "需提供 --overleaf 源码与 --fetch-truth")
+
+        applied = _apply_review(summary.findings, Path(args.review).expanduser().resolve() if args.review else None)
+        if applied:
+            summary.fingerprint["review_file"] = args.review
+            summary.fingerprint["reviewed_findings"] = applied
 
         md = render_markdown(summary, role=args.role)
         if args.out:
@@ -141,13 +336,17 @@ def cmd_check(args: argparse.Namespace) -> int:
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
             )
 
+        print(f"[证据目录] {workdir}（已保留；加 --cleanup 可移入回收站）", file=sys.stderr)
         return 0
     except FetchError as e:
         print(f"[拉取失败] {e}", file=sys.stderr)
         return 3
     finally:
-        if not args.keep_temp and not args.workdir:
-            shutil.rmtree(workdir, ignore_errors=True)
+        if args.cleanup:
+            if _safe_cleanup(workdir):
+                print(f"[清理] 已移入回收站：{workdir}", file=sys.stderr)
+            else:
+                print(f"[清理失败] 未找到可用回收站机制，已保留目录（不硬删）：{workdir}", file=sys.stderr)
 
 
 def cmd_corpus_scan(args: argparse.Namespace) -> int:
@@ -155,15 +354,17 @@ def cmd_corpus_scan(args: argparse.Namespace) -> int:
     if not pdf_dir.exists():
         print(f"错误: 目录不存在: {pdf_dir}", file=sys.stderr)
         return 2
-    findings = analyze_corpus_pdfs(pdf_dir, threshold=args.threshold)
+    proj_cfg = load_project_config([pdf_dir])
+    findings = analyze_corpus_pdfs(pdf_dir, threshold=args.threshold, cfg=proj_cfg)
     lines = [
-        f"# 🔍 跨论文 PDF 曲线复刻与兄弟投稿扫描报告 (`{pdf_dir}`)",
+        f"# 🔍 跨论文 PDF 曲线/位图复刻与兄弟投稿扫描报告 (`{pdf_dir}`)",
         "",
-        f"- **命中异常论文对**: `{len(findings)}` 对（相关性阈值 `r >= {args.threshold}`）",
+        f"- **命中异常论文对**: `{len(findings)}` 对（矢量曲线相关性阈值 `r >= {args.threshold}`；位图含逐像素差分分级）",
         "",
     ]
     for i, f in enumerate(findings, start=1):
-        lines.append(f"{i}. **🔴 {f.title}**")
+        lines.append(f"{i}. **{ICON[f.severity]} [{f.category}] {f.title}**")
+        lines.append(f"   - **位置**: `{f.location}`")
         lines.append(f"   - **证据**: {f.evidence}")
         lines.append(f"   - **建议**: {f.suggestion}")
     if not findings:
@@ -204,16 +405,22 @@ def main() -> None:
     p_chk.add_argument("--overleaf", help="Overleaf 链接、本地 .zip、.pdf 或源码目录")
     p_chk.add_argument("--github", help="GitHub 仓库 URL 或本地代码目录")
     p_chk.add_argument("--role", choices=["advisor", "student"], default="advisor", help="报告视角")
-    p_chk.add_argument("--config", help="指定 .paperaudit.yml 白名单配置文件")
+    p_chk.add_argument("--config", help="指定 .paperaudit.yml 白名单/阈值配置文件")
     p_chk.add_argument("--out", help="输出 Markdown 报告路径")
     p_chk.add_argument("--html", help="输出可打印单文件 HTML 报告路径")
     p_chk.add_argument("--json", help="输出结构化 JSON 供 Agent 深挖")
     p_chk.add_argument("--workdir", help="指定持久化临时目录（供 Agent 继续读取 PNG 和代码）")
-    p_chk.add_argument("--keep-temp", action="store_true", help="检查后保留临时目录")
-    p_chk.add_argument("--offline", action="store_true", help="离线模式（跳过联网核验 .bib）")
+    p_chk.add_argument("--keep-temp", action="store_true", help="保留临时目录（现已默认保留，此参数兼容保留）")
+    p_chk.add_argument("--cleanup", action="store_true", help="检查后把证据目录移入系统回收站（默认保留）")
+    p_chk.add_argument("--offline", action="store_true", help="离线模式（跳过联网核验 .bib 与 PDF 参考文献）")
+    p_chk.add_argument("--llm-cmd", help="外部 LLM 判断命令：prompt 走 stdin，stdout 返回矛盾 JSON 数组")
+    p_chk.add_argument("--fetch-truth", action="store_true", help="联网溯源基线真值并回填本地索引（默认关闭）")
+    p_chk.add_argument("--max-truth", type=int, default=10, help="联网溯源基线数上限（默认 10）")
+    p_chk.add_argument("--max-bib-check", type=int, default=80, help="联网核验引文条数上限（默认 80）")
+    p_chk.add_argument("--review", help="复核结论 JSON 路径，回填 review_status 与降级证据")
     p_chk.set_defaults(func=cmd_check)
 
-    p_corp = sub.add_parser("corpus-scan", help="跨论文 PDF 语料库曲线复刻与兄弟投稿扫描")
+    p_corp = sub.add_parser("corpus-scan", help="跨论文 PDF 语料库曲线/位图复刻与兄弟投稿扫描")
     p_corp.add_argument("dir", help="包含多篇 PDF 的本地目录")
     p_corp.add_argument("--threshold", type=float, default=0.97, help="去趋势残差相关系数阈值")
     p_corp.add_argument("--out", help="输出 Markdown 报告路径")
