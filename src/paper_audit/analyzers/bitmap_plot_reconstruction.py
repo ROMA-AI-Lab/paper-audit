@@ -156,6 +156,108 @@ def _trace_curve(mask: np.ndarray, n_bins: int = 120) -> np.ndarray:
     return arr
 
 
+def _subpixel_trace(intensity: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """抗锯齿感知的亚像素折线重建：逐列抛物线峰值插值。
+
+    旧 ``_trace_curve`` 用「x 分桶取中位数」，会抹掉亚像素级噪声（GGRP 的 rand 噪声
+    幅度仅 ~1-2px），导致 seed 匹配失败。本函数对每列用抛物线插值（利用抗锯齿边缘
+    的灰度梯度）把曲线峰值定位到亚像素，恢复可供 seed 指纹匹配的浮点精度点序列。
+
+    intensity: HxW float64（通道主导强度，含抗锯齿边缘梯度）；
+    mask: HxW bool（曲线像素区域，用于限定列与峰值搜索范围）。
+    返回 (xs, ys)：亚像素像素坐标（x=列索引，y=峰值行）。
+    """
+    H, W = mask.shape
+    yy = np.arange(H, dtype=np.float64)
+    xs: list[float] = []
+    ys: list[float] = []
+    for xc in range(W):
+        col_mask = mask[:, xc]
+        if not col_mask.any():
+            continue
+        colw = np.where(col_mask, intensity[:, xc], 0.0)
+        pk = int(np.argmax(colw))
+        if pk <= 0 or pk >= H - 1:
+            s = float(colw.sum())
+            if s > 0:
+                xs.append(float(xc))
+                ys.append(float((colw * yy).sum() / s))
+            continue
+        im, i0, ip = colw[pk - 1], colw[pk], colw[pk + 1]
+        den = im - 2 * i0 + ip
+        sub = float(pk) if abs(den) < 1e-12 else pk + 0.5 * (im - ip) / den
+        xs.append(float(xc))
+        ys.append(sub)
+    return np.array(xs, dtype=np.float64), np.array(ys, dtype=np.float64)
+
+
+def _bitmap_seed_gaps_all(
+    rgb: np.ndarray, rel: str, pno: int, xref: int
+) -> list[Finding]:
+    """通道主导分离 + 亚像素重建 + seed 断层检测（翻正 ETH Random Numbers 位图折线）。
+
+    用「通道主导」（R/G/B 优势）而非 HSV 色相分离曲线——抗锯齿边缘像素的色相会
+    轻微偏移而被色相分桶拆散，但通道主导掩码能完整保留核心 + 抗锯齿边缘，从而
+    恢复亚像素精度的顶点噪声。
+    """
+    from scipy.ndimage import label as _label
+
+    from .vector_prng import detect_bitmap_curve_seed_gap
+
+    findings: list[Finding] = []
+    rgb = rgb.astype(np.float64)
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    channels = {
+        "blue": np.clip(b - np.maximum(r, g), 0, None),
+        "red": np.clip(r - np.maximum(g, b), 0, None),
+        "green": np.clip(g - np.maximum(r, b), 0, None),
+    }
+    for ch_name, intensity in channels.items():
+        ch_mask = intensity > 15  # 含抗锯齿边缘（低阈值）
+        if int(np.count_nonzero(ch_mask)) < 40:
+            continue
+        lbl, n = _label(ch_mask)
+        for i in range(1, n + 1):
+            comp = lbl == i
+            if int(np.count_nonzero(comp)) < 40:
+                continue
+            # 剔除过窄连通域（图例横线、轴刻度等）
+            ys_idx, xs_idx = np.nonzero(comp)
+            if xs_idx.max() - xs_idx.min() < 15:
+                continue
+            xs, ys = _subpixel_trace(intensity, comp)
+            if xs.size < 30:
+                continue
+            hit = detect_bitmap_curve_seed_gap(xs, ys)
+            if not hit:
+                continue
+            level = hit.get("level", "confirmed")
+            sev = Severity.HIGH if level == "confirmed" else Severity.MEDIUM
+            title = (
+                "位图折线亚像素重建后命中唯一伪随机 seed（seed 断层铁证：合成随机曲线）"
+                if level == "confirmed"
+                else "位图折线亚像素重建后疑似命中伪随机 seed（候选：需人工核查）"
+            )
+            findings.append(
+                Finding(
+                    category="bitmap_curve",
+                    severity=sev,
+                    title=title,
+                    location=f"{rel}:p{pno + 1} (xref={xref})",
+                    evidence=(
+                        f"位图曲线 {xs.size} 点经亚像素重建 + {hit['variant']} 去趋势后，"
+                        f"残差对 `{hit['stream']}` 相关系数 r={hit['corr']}，"
+                        f"显著领先次优 seed（r={hit['second_corr']}，断层 gap={hit['gap']}）。"
+                        f"真实实验曲线对任意 seed 均在白噪声水平，此断层表明曲线噪声"
+                        f"由该 seed 的伪随机数流生成。"
+                    ),
+                    suggestion="向作者索要原始数据与绘图脚本；此位图曲线由脚本合成随机噪声的证据极强，请视觉复核。",
+                    extra={"bitmap_seed_gap": hit, "channel": ch_name},
+                )
+            )
+    return findings
+
+
 def _normalize(pts: np.ndarray, h: int, w: int) -> np.ndarray:
     """把像素坐标归一化到 [0,1]^2（y 翻转：图像向下 → 数据向上）。"""
     if pts.shape[0] == 0:
@@ -321,6 +423,9 @@ def _reconstruct_pdf(
                         extra={"reconstruction": record},
                     )
                 )
+
+        # 位图曲线 seed 断层检测（通道主导分离 + 亚像素重建 + seed 指纹，翻正 Random Numbers 位图折线）
+        findings.extend(_bitmap_seed_gaps_all(rgb, rel, pno, xref))
 
     return findings, curves, count
 

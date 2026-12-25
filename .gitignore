@@ -24,6 +24,10 @@ reports/
 *.zip
 *.jsonl
 
+# OpenReview 本机认证脚本与 token 缓存（含本人邮箱，仅本地专用，禁止进公开仓库）
+openreview_auth.py
+.or_access_token.json
+
 # 本机 Codex/助理交接契约（含本机绝对路径，仅本地使用，禁止进公开仓库）
 /AGENTS.md
 

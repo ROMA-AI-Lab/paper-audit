@@ -320,6 +320,417 @@ def match_prng_curve(
     return None
 
 
+# ── 带缺口等间距曲线的 seed 断层检测（ETH Random Numbers 核心信号）─────────────
+#
+# 背景（2026-12-25 ETH benchmark 重测沉淀）：很多「随机数合成曲线」在 PDF 里是
+# 等间距折线，但 matplotlib 的 path.simplify 会把 clip 平台段（相邻点 y 相同的
+# 直线）合并掉，导致提取出的点序列在 x 上有「缺口」（索引不连续）。直接用
+# `match_prng_curve` 匹配会因为索引错位而失败。
+#
+# 本组函数做三件事，翻正 ETH 实锤的 Random Numbers 类造假：
+#   1. `_rebuild_curve_index`：由 x 间距众数重建完整等间距索引，识别缺口；
+#   2. `_robust_detrend_variants`：中位数滤波去趋势（对窄 Gaussian 尖峰鲁棒），
+#      并产出「一阶差分 / AR(1) 白化」变体以还原 AR(1)/cumsum 型噪声；
+#   3. `detect_curve_seed_gap`：对每条曲线扫描全部 seed，检测「正确 seed 相关系数
+#      显著领先次优 seed」的断层（gap），这是 ETH 反复强调的「wrong seed 差几个
+#      数量级」的数学体现。
+
+_AR1_PHI_CANDIDATES = (0.0, 0.5, 0.7, 0.8, 0.9, 0.95)
+_DETREND_WINDOWS = (5, 7, 9, 11, 15, 21)
+
+# 双阈值分层（对齐 ETH「宽进严出」）：
+#   - confirmed（实锤层）：4σ 阈值，几乎零误报，可直接当铁证；
+#   - candidate（候选层）：3σ 阈值，高召回（宽进），标注「疑似，需人工核查」。
+# 相关系数的噪声水平 ~1/√n；真实曲线对任意 seed 都在噪声水平，只有合成曲线才会
+# 出现「正确 seed 显著领先次优 seed」的断层，故分层阈值按 σ 倍数与最小阈值取大。
+_CONFIRMED_SIGMA = 4.0
+_CANDIDATE_SIGMA = 3.0
+_CANDIDATE_CORR_FACTOR = 0.6
+_CANDIDATE_GAP_FACTOR = 0.6
+
+# ── 位图 seed 断层专属阈值（多重比较校正后，独立于上面的 σ 体系）─────────────
+# 位图检测器要对「每个 seed × 每种流」扫 offset（默认 400）取 max，再在多个顶点数
+# 候选 × 多个去趋势变体上取全局最优，多重比较极重：零假设（纯白噪声）下，次优 seed
+# 的偶然相关被抬高到 ~0.6（r1 max≈0.71、gap max≈0.15），故「4σ × noise」的 gap 阈值
+# 是给单次比较设计的，会膨胀到 ~0.58 而误杀真实 gap≈0.28 的 GGRP。
+# 蒙特卡洛（65 seeds × 4 streams × 400 offset，m=50）实测：
+#   零假设  gap p99.9≈0.15（max≈0.153）；备择假设（seed0 rand@382 + 重建噪声≤0.2）
+#   gap 均值 0.28~0.44，r1 0.85~1.0。故用固定断层阈值：gap 才是多重比较下的稳健信号。
+_BITMAP_CONFIRMED_GAP = 0.20
+_BITMAP_CONFIRMED_CORR = 0.65
+_BITMAP_CANDIDATE_GAP = 0.15
+_BITMAP_CANDIDATE_CORR = 0.55
+
+
+def _rebuild_curve_index(xs: np.ndarray) -> tuple[np.ndarray, float]:
+    """由 x 间距众数重建完整等间距索引，返回 (idx, step)。
+
+    idx[i] 表示第 i 个点对应完整等间距序列的第几个索引。若曲线被 simplify 合并
+    了 clip 平台段，idx 会出现缺口（非连续），据此可还原「噪声序列被抽走」的位置。
+    """
+    dx = np.diff(np.sort(xs))
+    if dx.size == 0:
+        return np.zeros(len(xs), dtype=int), 1.0
+    # 众数（用中位数更稳）：等间距序列的 dx 集中在 step 及其整数倍
+    step = float(np.median(dx))
+    if step <= 1e-9:
+        step = 1.0
+    idx = np.round((xs - float(xs[0])) / step).astype(int)
+    idx = idx - int(idx.min())
+    return idx, step
+
+
+def _robust_detrend_variants(y: np.ndarray) -> list[tuple[str, np.ndarray, int]]:
+    """对序列做鲁棒去趋势 + 白化，返回 (标签, 序列, 索引偏移) 变体供 seed 扫描。
+
+    白化变体（覆盖 ETH 常见噪声结构）：
+      - medfilt-k：中位数滤波去趋势（保留白噪声，去掉平滑趋势/窄尖峰主体）
+      - medfilt-k/diff1：再去一阶差分（还原 cumsum 型噪声）
+      - medfilt-k/ar1-phi：AR(1) 白化（还原 AR(1) 有色噪声，phi 扫描）
+
+    索引偏移：diff1/ar1 白化后 sig[i] = f(res[i+1], res[i])，对应完整序列的
+    第 i+1 个点，故 offset=1（即 sig 应对齐 idx[1:]）。这对「带 simplify 缺口」
+    的序列至关重要——直接用 idx[:m] 会因缺口造成系统性错位。
+    """
+    from scipy.signal import medfilt
+
+    n = len(y)
+    variants: list[tuple[str, np.ndarray, int]] = []
+    if n < 15:
+        return variants
+    for k in _DETREND_WINDOWS:
+        if k >= n // 2:
+            continue
+        w = k if k % 2 == 1 else k + 1
+        trend = medfilt(y, w)
+        res = y - trend
+        variants.append((f"medfilt-{w}", res, 0))
+        if n - 1 >= 15:
+            d1 = np.diff(res)
+            variants.append((f"medfilt-{w}/diff1", d1, 1))
+            for phi in _AR1_PHI_CANDIDATES:
+                if phi == 0.0:
+                    continue
+                ar = res[1:] - phi * res[:-1]
+                variants.append((f"medfilt-{w}/ar1-{phi}", ar, 1))
+    return variants
+
+
+def _corr_pearson(a: np.ndarray, b: np.ndarray) -> float:
+    a = a - a.mean()
+    b = b - b.mean()
+    denom = float(np.sqrt(np.dot(a, a) * np.dot(b, b)))
+    if denom < 1e-12:
+        return 0.0
+    return float(np.dot(a, b) / denom)
+
+
+def detect_curve_seed_gap(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    min_gap: float = 0.15,
+    min_corr: float = 0.35,
+    seed_pool: list[int] | None = None,
+) -> dict | None:
+    """对一条等间距矢量曲线做「seed 断层」检测。
+
+    流程：重建索引 → 鲁棒去趋势/白化 → 全 seed 扫描 → 取相关系数断层最大的
+    (seed, 白化变体)。返回命中字典，否则 None。
+
+    判据（保守，需视觉复核）：
+      - 最佳 seed 相关系数 >= min_corr；
+      - 最佳 seed 与次优 seed 的相关系数差 >= min_gap（断层）；
+    真实实验曲线的噪声对任意 seed 都是白噪声水平（r≈0），不会出现断层，故
+    只有「噪声 = 某 seed 的伪随机流」的合成曲线才会触发。
+    """
+    if xs.size < 15:
+        return None
+    idx, _step = _rebuild_curve_index(xs)
+    if int(idx.max()) + 1 < xs.size:
+        return None  # 索引异常（非等间距序列），诚实跳过
+    n_full = int(idx.max()) + 1
+    if n_full > 5000:
+        return None
+
+    # y 归一化到 [0,1]（消量纲，但不改变噪声的相对形状）
+    y_span = float(np.ptp(ys))
+    if y_span < 1e-9:
+        return None
+    y_n = (ys - float(np.min(ys))) / y_span
+
+    seeds = seed_pool if seed_pool is not None else TOP_SEEDS + EXTRA_SEEDS
+    variants = _robust_detrend_variants(y_n)
+
+    best_confirmed: dict | None = None
+    best_candidate: dict | None = None
+    for tag, sig, offset in variants:
+        m = len(sig)
+        if m < 15:
+            continue
+        sub_idx = idx[offset : offset + m]
+        if int(sub_idx.max()) >= n_full:
+            continue
+        # 自适应显著性阈值：小样本相关系数波动大（噪声水平 ~1/√n），
+        # 须要求「相关系数与断层都显著高于噪声水平」，否则短曲线易假阳性。
+        # 分两档：confirmed（实锤，4σ）与 candidate（候选，3σ，宽进高召回）。
+        noise = 1.0 / float(np.sqrt(max(m - 2, 1)))
+        thr_conf_corr = max(min_corr, _CONFIRMED_SIGMA * noise)
+        thr_conf_gap = max(min_gap, _CONFIRMED_SIGMA * noise)
+        thr_cand_corr = max(min_corr * _CANDIDATE_CORR_FACTOR, _CANDIDATE_SIGMA * noise)
+        thr_cand_gap = max(min_gap * _CANDIDATE_GAP_FACTOR, _CANDIDATE_SIGMA * noise)
+        # 对每个 seed 生成 randn 流（RandomState 与 default_rng 双轨），取对应索引
+        corrs: list[tuple[str, float]] = []
+        for s in seeds:
+            try:
+                rs = np.random.RandomState(s)
+                r_rs = rs.randn(n_full)[sub_idx]
+                corrs.append((f"RandomState({s}):randn", _corr_pearson(sig, r_rs)))
+                rng = np.random.default_rng(s)
+                r_rng = rng.standard_normal(n_full)[sub_idx]
+                corrs.append((f"default_rng({s}):normal", _corr_pearson(sig, r_rng)))
+            except Exception:
+                continue
+        corrs.sort(key=lambda x: -x[1])
+        if len(corrs) < 2:
+            continue
+        r1 = corrs[0][1]
+        r2 = corrs[1][1]
+        gap = r1 - r2
+        hit = {
+            "stream": corrs[0][0],
+            "corr": round(r1, 4),
+            "gap": round(gap, 4),
+            "second_corr": round(r2, 4),
+            "variant": tag,
+            "n_points": m,
+            "n_full": n_full,
+        }
+        if r1 >= thr_conf_corr and gap >= thr_conf_gap:
+            if best_confirmed is None or r1 > best_confirmed["corr"]:
+                best_confirmed = {**hit, "level": "confirmed"}
+        elif r1 >= thr_cand_corr and gap >= thr_cand_gap:
+            if best_candidate is None or r1 > best_candidate["corr"]:
+                best_candidate = {**hit, "level": "candidate"}
+    return best_confirmed if best_confirmed is not None else best_candidate
+
+
+def detect_scatter_seed_gap(
+    coord: np.ndarray,
+    min_gap: float = 0.30,
+    min_corr: float = 0.90,
+    max_offset: int = 200,
+    seed_pool: list[int] | None = None,
+) -> dict | None:
+    """对散点图的某坐标序列做「seed 断层」检测（覆盖 PACT / 大散点模式）。
+
+    散点坐标通常是 `a + b*rng.random(N)` 或 `a + b*randn(N)` 的直接线性映射，
+    无趋势、无索引缺口，故只需去均值归一化后扫描各 seed 的 random / rand / randn
+    流，检测「正确 seed 相关系数显著领先次优 seed」的断层。
+
+    关键：造假散点常由多个 seed 流段拼接（如 PACT 前 400 点是 random(400)，后段
+    是 normal draws），故同时对「前缀长度」做检测——某个前缀可能完美命中某 seed。
+    返回命中字典，否则 None。
+    """
+    n = len(coord)
+    if n < 30:
+        return None
+    c = coord - coord.mean()
+    std = float(np.std(c))
+    if std < 1e-9:
+        return None
+    c = c / std
+
+    seeds = seed_pool if seed_pool is not None else TOP_SEEDS + EXTRA_SEEDS
+
+    # 预生成各 seed 的流（random / normal / rand / randn），避免重复生成
+    streams: list[tuple[str, np.ndarray]] = []
+    for s in seeds:
+        rng = np.random.default_rng(s)
+        streams.append((f"default_rng({s}):random", rng.random(5000)))
+        rng = np.random.default_rng(s)
+        streams.append((f"default_rng({s}):normal", rng.standard_normal(5000)))
+        rs = np.random.RandomState(s)
+        streams.append((f"RandomState({s}):rand", rs.rand(5000)))
+        rs = np.random.RandomState(s)
+        streams.append((f"RandomState({s}):randn", rs.randn(5000)))
+
+    # 候选检测长度：前缀 + 完整序列
+    lengths = sorted({min(n, 200), min(n, 300), min(n, 400), min(n, 500), n})
+
+    best: dict | None = None
+    for L in lengths:
+        cc = c[:L]
+        # 前缀用 offset=0（流开头，PACT 模式），完整序列扫 offset
+        offsets = range(0, min(max_offset, 5000 - L), 1) if L == n else (0,)
+        corrs: list[tuple[str, float]] = []
+        for stream_name, stream in streams:
+            best_r = 0.0
+            for off in offsets:
+                r = _corr_pearson(cc, stream[off : off + L])
+                if r > best_r:
+                    best_r = r
+            corrs.append((stream_name, best_r))
+        corrs.sort(key=lambda x: -x[1])
+        if len(corrs) < 2:
+            continue
+        r1, r2 = corrs[0][1], corrs[1][1]
+        gap = r1 - r2
+        # 自适应显著性阈值，分两档：confirmed（实锤，4σ）与 candidate（候选，3σ）。
+        noise = 1.0 / float(np.sqrt(max(L - 2, 1)))
+        thr_conf_corr = max(min_corr, _CONFIRMED_SIGMA * noise)
+        thr_conf_gap = max(min_gap, _CONFIRMED_SIGMA * noise)
+        thr_cand_corr = max(min_corr * _CANDIDATE_CORR_FACTOR, _CANDIDATE_SIGMA * noise)
+        thr_cand_gap = max(min_gap * _CANDIDATE_GAP_FACTOR, _CANDIDATE_SIGMA * noise)
+        hit = {
+            "stream": corrs[0][0],
+            "corr": round(r1, 4),
+            "gap": round(gap, 4),
+            "second_corr": round(r2, 4),
+            "n_points": L,
+            "prefix_only": L < n,
+        }
+        if r1 >= thr_conf_corr and gap >= thr_conf_gap:
+            if best is None or r1 > best["corr"]:
+                best = {**hit, "level": "confirmed"}
+        elif r1 >= thr_cand_corr and gap >= thr_cand_gap:
+            if best is None or r1 > best["corr"]:
+                best = {**hit, "level": "candidate"}
+    return best
+
+
+def detect_bitmap_curve_seed_gap(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    min_gap: float = 0.15,
+    min_corr: float = 0.35,
+    max_offset: int = 400,
+    seed_pool: list[int] | None = None,
+) -> dict | None:
+    """对位图亚像素重建出的折线点序列做「seed 断层」检测（覆盖 GGRP 纯位图折线模式）。
+
+    位图折线的噪声是 raw rand / randn（白噪声），叠加在平滑趋势（exp+sin 等）上。
+    与矢量版的三处关键差异：
+      1. y 是像素坐标（含亚像素重建误差），趋势是任意平滑曲线 → 用多项式 deg 5-8
+         去趋势（比矢量版的 medfilt 更适合位图平滑趋势）；
+      2. 噪声可能是 uniform `rand` 而非 normal `randn` → 双轨扫描；
+      3. 噪声在全局流中的 draw offset 未知（前面可能有其它曲线消耗了 draw）→
+         需对每个 seed 做 offset 扫描（GGRP 的 offset 高达 382）。
+    返回命中字典（含 level: confirmed/candidate），否则 None。
+
+    阈值：位图场景用固定断层阈值 `_BITMAP_CONFIRMED_*` / `_BITMAP_CANDIDATE_*`
+    （多重比较校正后），不用「4σ × noise」——offset 扫描的多重比较已把次优 seed
+    的偶然相关抬到 ~0.6，单次比较的噪声水平估计不再适用。`min_gap`/`min_corr`
+    参数已弃用（保留仅向后兼容），不再参与判定。
+    """
+    n = int(xs.size)
+    if n < 20:
+        return None
+    order = np.argsort(xs)
+    x = xs[order].astype(float)
+    y = ys[order].astype(float)
+    # 位图 y 是图像坐标（行号向下递增），数据值是「向上」的，故翻转使噪声与 rand/randn
+    # 流同号（否则相关系数为负，max 启发式失效）。
+    y = -y
+
+    seeds = seed_pool if seed_pool is not None else TOP_SEEDS + EXTRA_SEEDS
+
+    # 顶点数候选：位图折线的噪声落在「顶点」上（顶点间是线性插值），逐列 trace 点是
+    # 顶点的超采样，须先重采样回顶点数再做 seed 匹配（GGRP=50 顶点）。顶点数未知，
+    # 故对一组候选值分别重采样，取断层最优者。
+    candidates = [N for N in (30, 40, 50, 60, 80, 100, 150, 200) if N <= n]
+    if not candidates:
+        candidates = [min(n, 50)]
+
+    max_cand = max(candidates)
+    stream_len = max_offset + max_cand + 1
+
+    # 预生成各 seed 的双轨流（rand / randn × RandomState / default_rng）
+    streams: list[tuple[str, np.ndarray]] = []
+    for s in seeds:
+        for kind in ("rand", "randn"):
+            try:
+                rs = np.random.RandomState(s)
+                streams.append((f"RandomState({s}):{kind}", rs.rand(stream_len) if kind == "rand" else rs.randn(stream_len)))
+                rng = np.random.default_rng(s)
+                streams.append((f"default_rng({s}):{'random' if kind == 'rand' else 'normal'}", rng.random(stream_len) if kind == "rand" else rng.standard_normal(stream_len)))
+            except Exception:
+                continue
+
+    def _best_offset(sig: np.ndarray, stream: np.ndarray) -> float:
+        """向量化 offset 扫描：signal 与 stream 各窗口的相关系数最大值。"""
+        from numpy.lib.stride_tricks import sliding_window_view
+
+        m = int(sig.size)
+        win = sliding_window_view(stream[: max_offset + m - 1], m)
+        sig_c = sig - sig.mean()
+        win_c = win - win.mean(axis=1, keepdims=True)
+        num = win_c @ sig_c
+        den = np.sqrt((win_c ** 2).sum(axis=1) * float((sig_c ** 2).sum()))
+        den[den < 1e-12] = 1e-12
+        corr = num / den
+        return float(corr.max())
+
+    best_confirmed: dict | None = None
+    best_candidate: dict | None = None
+    for N in candidates:
+        xv = np.linspace(float(x.min()), float(x.max()), N)
+        yv = np.interp(xv, x, y)
+        y_span = float(np.ptp(yv))
+        if y_span < 1e-9:
+            continue
+        y_n = (yv - float(np.min(yv))) / y_span
+        # 去趋势变体：多项式 deg 5-8（位图平滑趋势）+ medfilt（鲁棒）
+        variants: list[tuple[str, np.ndarray]] = []
+        xx = np.linspace(-1.0, 1.0, N)
+        for deg in (5, 6, 7, 8):
+            if N <= deg + 1:
+                continue
+            q, _ = np.linalg.qr(np.vander(xx, N=deg + 1))
+            variants.append((f"poly{deg}", y_n - q @ (q.T @ y_n)))
+        try:
+            from scipy.signal import medfilt
+            for k in (5, 7, 9):
+                if k < N // 2:
+                    variants.append((f"medfilt-{k}", y_n - medfilt(y_n, k)))
+        except Exception:
+            pass
+
+        for tag, sig in variants:
+            m = int(sig.size)
+            # 位图用固定断层阈值（多重比较校正后），见 _BITMAP_* 常量说明。
+            # 不用「4σ × noise」：offset 扫描的多重比较已把次优 seed 偶然相关抬到 ~0.6，
+            # 单次比较的噪声水平估计（1/√(m-2)）不再适用。
+            thr_conf_corr = _BITMAP_CONFIRMED_CORR
+            thr_conf_gap = _BITMAP_CONFIRMED_GAP
+            thr_cand_corr = _BITMAP_CANDIDATE_CORR
+            thr_cand_gap = _BITMAP_CANDIDATE_GAP
+
+            corrs: list[tuple[str, float]] = []
+            for stream_name, stream in streams:
+                corrs.append((stream_name, _best_offset(sig, stream)))
+            corrs.sort(key=lambda x: -x[1])
+            if len(corrs) < 2:
+                continue
+            r1, r2 = corrs[0][1], corrs[1][1]
+            gap = r1 - r2
+            hit = {
+                "stream": corrs[0][0],
+                "corr": round(r1, 4),
+                "gap": round(gap, 4),
+                "second_corr": round(r2, 4),
+                "variant": tag,
+                "n_points": m,
+                "n_vertices": N,
+            }
+            if r1 >= thr_conf_corr and gap >= thr_conf_gap:
+                if best_confirmed is None or r1 > best_confirmed["corr"]:
+                    best_confirmed = {**hit, "level": "confirmed"}
+            elif r1 >= thr_cand_corr and gap >= thr_cand_gap:
+                if best_candidate is None or r1 > best_candidate["corr"]:
+                    best_candidate = {**hit, "level": "candidate"}
+    return best_confirmed if best_confirmed is not None else best_candidate
+
+
 def _check_flat_linspace_tail(y: np.ndarray) -> tuple[bool, float]:
     """多窗口检测曲线末尾是否存在异常完美的等差直线段（覆盖后 15% / 25% / 35% 尾段）。"""
     n = len(y)
@@ -579,7 +990,7 @@ def analyze_scatter_series(
         # 2. 散点 X / Y / log(Y) PRNG 爆破
         flagged_prng = False
         for s in grp:
-            if flagged_prng or len(s.xs) > 450:
+            if flagged_prng:
                 continue
             # 2a. 直接检验 X 序列（如 0.5 + 0.48 * rand(150)）
             if float(np.std(s.xs)) > 1.0:
@@ -636,6 +1047,35 @@ def analyze_scatter_series(
                         )
                         flagged_prng = True
                         continue
+
+            # 2d. 散点坐标 seed 断层检测（覆盖 PACT 大散点模式：坐标 = a + b*rng.random）
+            # 不受 flagged_prng 去重约束（不同散点可能对应不同 seed / 坐标维度）。
+            for s in grp:
+                for dim, coord in (("X", s.xs), ("Y", s.ys)):
+                    hit = detect_scatter_seed_gap(coord)
+                    if hit:
+                        level = hit.get("level", "confirmed")
+                        sev = Severity.HIGH if level == "confirmed" else Severity.MEDIUM
+                        title = (
+                            f"散点图 {dim} 坐标命中唯一伪随机 seed（seed 断层铁证：合成散点）"
+                            if level == "confirmed"
+                            else f"散点图 {dim} 坐标疑似命中伪随机 seed（候选：需人工核查）"
+                        )
+                        findings.append(
+                            Finding(
+                                category="scatter_forensics",
+                                severity=sev,
+                                title=title,
+                                location=f"{pdf_name} (第 {page_idx} 页, RGB={s.color})",
+                                evidence=(
+                                    f"{hit['n_points']} 个散点的 {dim} 坐标对 `{hit['stream']}` "
+                                    f"相关系数 r={hit['corr']}，显著领先次优 seed（r={hit['second_corr']}，"
+                                    f"断层 gap={hit['gap']}）。真实散点坐标对任意 seed 均在白噪声水平。"
+                                ),
+                                suggestion="向作者索要原始数据与绘图脚本；此散点坐标由伪随机数流生成的证据极强。",
+                                extra={"scatter_seed_gap": hit, "dim": dim},
+                            )
+                        )
 
     return findings
 
@@ -933,6 +1373,35 @@ def analyze_vector_pdfs_and_tikz(
                     )
                     flagged_prng_pages.add(c.page_idx)
 
+            # 5c. seed 断层检测（带 simplify 缺口索引重建，翻正 ETH Random Numbers 类）
+            # 核心信号：正确 seed 的残差相关系数显著领先次优 seed（wrong seed 差几个数量级）。
+            gap_hit = detect_curve_seed_gap(c.xs, c.ys)
+            if gap_hit:
+                level = gap_hit.get("level", "confirmed")
+                sev = Severity.HIGH if level == "confirmed" else Severity.MEDIUM
+                title = (
+                    "矢量曲线残差命中唯一伪随机 seed（seed 断层铁证：合成随机曲线）"
+                    if level == "confirmed"
+                    else "矢量曲线残差疑似命中伪随机 seed（候选：需人工核查）"
+                )
+                findings.append(
+                    Finding(
+                        category="vector_prng",
+                        severity=sev,
+                        title=title,
+                        location=f"{rel} (第 {c.page_idx} 页)",
+                        evidence=(
+                            f"曲线 {len(c.ys)} 点，经鲁棒去趋势 + {gap_hit['variant']} 白化后，"
+                            f"残差对 `{gap_hit['stream']}` 的相关系数 r={gap_hit['corr']}，"
+                            f"显著领先次优 seed（r={gap_hit['second_corr']}，断层 gap={gap_hit['gap']}）。"
+                            f"真实实验曲线对任意 seed 均在白噪声水平，此断层表明该曲线噪声"
+                            f"由该 seed 的伪随机数流生成。"
+                        ),
+                        suggestion="向作者索要原始实验数据与绘图脚本；此图为脚本合成曲线的证据极强，请视觉复核后撤换。",
+                        extra={"seed_gap": gap_hit},
+                    )
+                )
+
             if c.page_idx not in flagged_tail_pages:
                 is_flat, frac = _check_flat_linspace_tail(c.ys)
                 if is_flat:
@@ -986,10 +1455,12 @@ def analyze_vector_pdfs_and_tikz(
     return findings, len(pdf_files), total_curves, total_scatters, total_bands
 
 
-def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97, cfg=None) -> list[Finding]:
+def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97, cfg=None, llm_caller=None) -> list[Finding]:
     """
     跨论文 PDF 语料库扫描（覆盖 ETH 的 Copied Curves 与 Duplicated / Sibling Submissions）：
-    为目录内所有 PDF 的矢量曲线计算线性缩放不变指纹，批量检出跨论文曲线抄袭或共享实验图。
+    为目录内所有 PDF 的矢量曲线计算线性缩放不变指纹，批量检出跨论文曲线抄袭或共享实验图；
+    并叠加「洗稿检测」（结果表雷同 + 正文逐字雷同 + 数值复用），``llm_caller`` 仅用于后者
+    无法靠 verbatim 硬证据定性的候选，不影响确定性铁证级输出。
     """
     pdf_files = sorted(pdf_dir.rglob("*.pdf"))
     entries: list[tuple[str, int, int, np.ndarray]] = []  # (pdf_rel, page_idx, len_pts, fp)
@@ -1054,6 +1525,14 @@ def analyze_corpus_pdfs(pdf_dir: Path, threshold: float = 0.97, cfg=None) -> lis
         from .pdf_bitmap_forensics import analyze_corpus_bitmaps
 
         findings.extend(analyze_corpus_bitmaps(pdf_dir, cfg=cfg))
+    except Exception:
+        pass
+
+    # 跨论文洗稿检测（补「结果表雷同 + 正文文本雷同 + 数值复用」，矢量曲线/位图指纹都覆盖不到）
+    try:
+        from .corpus_plagiarism import analyze_corpus_plagiarism
+
+        findings.extend(analyze_corpus_plagiarism(pdf_dir, cfg=cfg, llm_caller=llm_caller))
     except Exception:
         pass
 

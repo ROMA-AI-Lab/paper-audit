@@ -23,6 +23,11 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "repro_r_match": 0.99,             # Pearson r 高于此 + RMSE 低于 repro_rmse_match → 吻合
     "repro_rmse_mismatch": 0.12,       # RMSE 高于此 或 r 低于 repro_r_mismatch → 判「不符」
     "repro_r_mismatch": 0.90,          # Pearson r 低于此 或 RMSE 高于 repro_rmse_mismatch → 不符
+    # 跨论文洗稿检测（corpus-level plagiarism / sibling submissions）
+    "corpus_table_shared_rows": 3.0,   # 两篇论文共享「行标签+数值逐字相同」的结果表行数下限
+    "corpus_text_min_ratio": 0.03,     # 两篇论文共享「罕见正文 n-gram」占较短论文正文的比例下限（对齐 ETH 22%/29% 口径）
+    "corpus_text_max_df": 4.0,         # 逐字片段保留的文档频率上限（高于此视为公共模板，降噪）
+    "corpus_table_value_overlap": 5.0, # 两篇论文共享「带标准差实验数值」的下限（数值复用洗稿粗筛信号）
 }
 
 

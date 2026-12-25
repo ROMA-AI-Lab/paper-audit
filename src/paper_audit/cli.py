@@ -488,11 +488,13 @@ def cmd_corpus_scan(args: argparse.Namespace) -> int:
         print(f"错误: 目录不存在: {pdf_dir}", file=sys.stderr)
         return 2
     proj_cfg = load_project_config([pdf_dir])
-    findings = analyze_corpus_pdfs(pdf_dir, threshold=args.threshold, cfg=proj_cfg)
+    llm_caller = build_llm_caller(args.llm_cmd) if getattr(args, "llm_cmd", None) else None
+    findings = analyze_corpus_pdfs(pdf_dir, threshold=args.threshold, cfg=proj_cfg, llm_caller=llm_caller)
     lines = [
-        f"# 🔍 跨论文 PDF 曲线/位图复刻与兄弟投稿扫描报告 (`{pdf_dir}`)",
+        f"# 🔍 跨论文 PDF 复刻/洗稿/兄弟投稿扫描报告 (`{pdf_dir}`)",
         "",
-        f"- **命中异常论文对**: `{len(findings)}` 对（矢量曲线相关性阈值 `r >= {args.threshold}`；位图含逐像素差分分级）",
+        f"- **命中异常论文对**: `{len(findings)}` 对（曲线相关性阈值 `r >= {args.threshold}`；含位图差分、结果表雷同、正文逐字雷同、数值复用）",
+        f"- **LLM 语义增强**: {'已启用（数值复用候选交 LLM 复核）' if llm_caller else '未启用（数值复用仅作 INFO 候选，建议 `--llm-cmd` 复核）'}",
         "",
     ]
     for i, f in enumerate(findings, start=1):
@@ -556,9 +558,10 @@ def main() -> None:
     p_chk.add_argument("--review", help="复核结论 JSON 路径，回填 review_status 与降级证据")
     p_chk.set_defaults(func=cmd_check)
 
-    p_corp = sub.add_parser("corpus-scan", help="跨论文 PDF 语料库曲线/位图复刻与兄弟投稿扫描")
+    p_corp = sub.add_parser("corpus-scan", help="跨论文 PDF 语料库复刻/洗稿/兄弟投稿扫描")
     p_corp.add_argument("dir", help="包含多篇 PDF 的本地目录")
     p_corp.add_argument("--threshold", type=float, default=0.97, help="去趋势残差相关系数阈值")
+    p_corp.add_argument("--llm-cmd", help="外部 LLM 判断命令：prompt 走 stdin，stdout 返回 JSON（用于数值复用候选复核）")
     p_corp.add_argument("--out", help="输出 Markdown 报告路径")
     p_corp.set_defaults(func=cmd_corpus_scan)
 

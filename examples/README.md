@@ -6,11 +6,14 @@
 
 | 文件 | 作用 | 配套参数 |
 |---|---|---|
-| `my_llm.py` | 接任意 OpenAI 兼容文本大模型，判正文↔表格语义矛盾 | `--llm-cmd` |
+| `prompts.md` | **常见场景提示词**（投稿自检 / 洗稿检测 / LLM 复核 / 视觉读表 / 复现），直接粘贴给 Agent | —— |
+| `my_llm.py` | 接任意 OpenAI 兼容文本大模型，判正文↔表格语义矛盾 + 数值复用复核 | `--llm-cmd` |
 | `my_vlm.py` | 接任意 OpenAI 兼容视觉大模型，读位图表格页 | `--vlm-cmd` |
 | `reproduce_example.py` | `--raw-data` 绘图脚本示例（`--dump` 协议） | `--raw-data` |
 | `run_audit.sh` | 三档位一键脚本 | —— |
 | `paperaudit.yml.example` | 阈值配置示例 | `--config` |
+
+> 💡 **大家都在用 Agent**：与其记参数，不如直接看 `prompts.md` 里「复制即用」的场景提示词——投稿自检、跨论文洗稿检测、数值复用/改写洗稿的 LLM 复核等，中英双语。
 
 ## 三个档位
 
