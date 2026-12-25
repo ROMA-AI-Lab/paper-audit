@@ -11,7 +11,7 @@ An open-source forensic toolkit that audits the **integrity, statistical plausib
 [![GitHub Stars](https://img.shields.io/github/stars/ROMA-AI-Lab/paper-audit?style=flat&logo=github&color=gold)](https://github.com/ROMA-AI-Lab/paper-audit/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-0.4.3-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
+[![Version](https://img.shields.io/badge/version-0.4.4-orange)](https://github.com/ROMA-AI-Lab/paper-audit/releases)
 [![AI Agent Skill](https://img.shields.io/badge/AI%20Agent-SKILL.md%20Ready-8A2BE2)](skills/paper-audit/SKILL.md)
 
 [Quickstart](#-30-second-quickstart) • [What It Detects](#-what-it-detects) • [ETH Benchmark](#-reproduce-the-eth-iclr-2027-benchmark) • [How It Works](#-how-it-works) • [AI Agent Skill](#-use-with-ai-agents) • [FAQ](#-faq)
@@ -108,6 +108,7 @@ Aligned with the ETH SRI Lab's taxonomy of paper fabrication, `paper-audit` cove
 - 📚 **Source-Paper Ground-Truth Diffing**: instead of a private truth index, the engine lists the baselines it identified in the paper, then — once you drop their source-paper PDFs into a directory (`--source-papers`) — extracts the source tables and diffs them per-cell against the reported numbers, flagging *"only-lowered"* baselines (the ETH HiKGR signature)
 - 🖼️ **Bitmap-Table Visual Fallback**: when result tables are embedded as bitmap slices so `find_tables` extracts nothing, the engine detects those pages (a table caption with no extractable numeric table, or unusually dense digits with no table structure) and renders them as high-res PNGs into `visual_forensics/`, listed in a dedicated report section
 - 👁️ **Vision-LLM Readback (`--vlm-cmd`)**: the rendered bitmap-table pages are read by the host agent's own built-in vision by default (WorkBuddy/Codex already run a vision model — zero API key, zero config). For full automation, `--vlm-cmd 'python3 my_vlm.py {image}'` plugs in any external vision model (`{image}` → PNG path, prompt on stdin, JSON on stdout); output lands in `vlm_review.json` as INFO auxiliary evidence only, never up/down-grading deterministic findings. See `examples/` for ready-to-copy plug-in scripts and `ADVANCED.md` for model guidance
+- 🧪 **Raw-Data Reproduction (`--raw-data`)**: the last forensic layer — drop in the paper's raw data (`.npy`/`.npz`/`.csv`/`.json`) and plotting scripts (a `--dump` protocol), and the engine reruns them, normalizes, and point-by-point diffs the reproduced curves against the curves actually shown in the paper (vector primitives first, bitmap reconstruction as fallback). "Only-lowered" or shape-divergent curves become a HIGH *reproduction mismatch* — turning a "suspected placeholder" into a reproducible hard result. Pairing/scale differences must still be human-confirmed
 - 🔢 **Statistical Forensics**: Benford's law & last-digit distribution tests (thresholds configurable via `.paperaudit.yml`)
 - 💻 **Code & Artifact Forensics**: GitHub repository AST analysis, raster image checks, and Excel spreadsheet inspection
 - 📋 **Coverage, Review Status & Run Fingerprint**: every report states which analyzers ran/skipped and why, input SHA-256 hashes, effective thresholds, and supports `--review` to persist the *detect → review → downgrade evidence* chain; evidence directories are preserved by default (use `--cleanup` to move to trash)
@@ -173,6 +174,7 @@ src/paper_audit/
 │   ├── score_manipulation.py       # Avg / integer-offset / exact −0.1 manipulation
 │   ├── truth_fetcher.py            # baseline source-paper locator + manual truth-index diffing
 │   ├── source_paper_truth.py       # source-paper ground-truth diffing (--source-papers)
+│   ├── raw_data_reproduce.py       # raw-data + plotting-script reproduction diffing (--raw-data)
 │   ├── table_forensics.py          # LaTeX table arithmetic + GRIM + collisions
 │   ├── pdf_table_forensics.py      # pure-PDF table extraction via PyMuPDF find_tables
 │   ├── pdf_bitmap_forensics.py     # bitmap dHash + pixel-diff grading (shared-axis downgrade)
@@ -192,7 +194,7 @@ src/paper_audit/
 
 </details>
 
-### Advanced CLI Options (v0.4.3+)
+### Advanced CLI Options (v0.4.4+)
 
 ```bash
 # Full check with coverage, review-status persistence and run fingerprint
@@ -214,6 +216,14 @@ paper-audit check --overleaf ./paper_src --fetch-truth --max-truth 10
 # Source-paper ground-truth diffing: drop baseline source-paper PDFs into a dir, the
 # engine lists identified baselines and diffs them per-cell (flags "only-lowered" baselines)
 paper-audit check --pdf paper.pdf --source-papers ./baseline_pdfs
+
+# Raw-data reproduction: point the engine at the paper's raw data (.npy/.npz/.csv/.json)
+# and plotting scripts (a --dump protocol); it reruns them and point-by-point diffs the
+# reproduced curves against the curves actually shown in the paper.
+paper-audit check --pdf paper.pdf --raw-data ./raw_data_dir
+#   data files: 1D array → one curve (x=index); 2D (N,2) → (x,y); 2D (N,K>2) → K curves
+#   plotting scripts: script.py --dump out.json → [{"name","x","y"},...]
+#   see examples/reproduce_example.py
 
 # Persist manual/Agent review decisions (detect → review → downgrade evidence)
 paper-audit check --pdf paper.pdf --review review.json
@@ -316,7 +326,7 @@ If `paper-audit` helps your lab, review workflow, or integrity research, please 
   author       = {{ROMA AI Lab}},
   title        = {paper-audit: Open-Source Forensic Integrity Auditor for Academic Papers},
   year         = {2026},
-  version      = {0.4.3},
+  version      = {0.4.4},
   url          = {https://github.com/ROMA-AI-Lab/paper-audit}
 }
 ```

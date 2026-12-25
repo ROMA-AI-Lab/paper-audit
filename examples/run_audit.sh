@@ -4,7 +4,7 @@
 # 用法：
 #   ./run_audit.sh fast <PDF路径>
 #   ./run_audit.sh full <PDF路径> <LaTeX源码目录> <代码仓库目录>
-#   ./run_audit.sh max  <PDF路径> <LaTeX源码目录> <代码仓库目录> <baseline源论文目录>
+#   ./run_audit.sh max  <PDF路径> <LaTeX源码目录> <代码仓库目录> <baseline源论文目录> [原始数据目录]
 #
 # 可选环境变量：
 #   LLM_CMD   —— 文本语义判断命令，默认 'python3 <本目录>/my_llm.py'
@@ -27,7 +27,7 @@ usage() {
   echo "用法: $0 {fast|full|max} ..." >&2
   echo "  fast <PDF>" >&2
   echo "  full <PDF> <LaTeX源码目录> <代码仓库目录>" >&2
-  echo "  max  <PDF> <LaTeX源码目录> <代码仓库目录> <baseline源论文目录>" >&2
+  echo "  max  <PDF> <LaTeX源码目录> <代码仓库目录> <baseline源论文目录> [原始数据目录]" >&2
   exit 2
 }
 
@@ -45,16 +45,19 @@ case "$MODE" in
       --json audit.json --out report.md
     ;;
   max)
-    PDF="${1:-}"; SRC="${2:-}"; CODE="${3:-}"; BASELINE="${4:-}"
+    PDF="${1:-}"; SRC="${2:-}"; CODE="${3:-}"; BASELINE="${4:-}"; RAW="${5:-}"
     [ -n "$PDF" ] && [ -n "$SRC" ] && [ -n "$CODE" ] && [ -n "$BASELINE" ] || usage
     CONFIG_ARG=()
     [ -f "$CONFIG" ] && CONFIG_ARG=(--config "$CONFIG")
+    RAW_ARG=()
+    [ -n "$RAW" ] && RAW_ARG=(--raw-data "$RAW")
     exec paper-audit check \
       --pdf "$PDF" --overleaf "$SRC" --github "$CODE" \
       --source-papers "$BASELINE" \
       --llm-cmd "$LLM_CMD" \
       --vlm-cmd "$VLM_CMD" \
       "${CONFIG_ARG[@]}" \
+      "${RAW_ARG[@]}" \
       --json audit.json --out report.md
     ;;
   *)

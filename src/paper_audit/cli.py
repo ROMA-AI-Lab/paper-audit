@@ -25,11 +25,14 @@ from .analyzers import (
     analyze_vector_pdfs_and_tikz,
     build_llm_caller,
     build_vlm_caller,
+    collect_paper_curves,
     compare_against_source_papers,
+    compare_curves,
     detect_truth_discrepancy,
     extract_baselines_from_tex,
     extract_tables_from_pdf_dir,
     fetch_truth_for_baseline,
+    load_repro_curves,
     reconstruct_bitmap_curves,
     render_bitmap_table_pages,
     run_vlm_review,
@@ -418,6 +421,32 @@ def cmd_check(args: argparse.Namespace) -> int:
         else:
             summary.mark("source_paper_truth", "skipped", "未解析到结果表，无法识别 baseline")
 
+        # ── 原始数据 + 绘图脚本复现对表（最后一层取证：把「疑似占位曲线」升级为「重跑复现实锤」） ──
+        if args.raw_data:
+            raw_dir = Path(args.raw_data).expanduser().resolve()
+            repro_curves, f_load, repro_stats = load_repro_curves(raw_dir, workdir, cfg=proj_cfg)
+            summary.findings.extend(f_load)
+            if repro_curves:
+                paper_curves = collect_paper_curves([pdf_dir, ol_dir], cfg=proj_cfg)
+                f_cmp, comparisons = compare_curves(paper_curves, repro_curves, cfg=proj_cfg)
+                summary.repro_comparisons = comparisons
+                summary.findings.extend(f_cmp)
+                (workdir / "repro_comparisons.json").write_text(
+                    json.dumps(comparisons, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                summary.mark(
+                    "raw_data_reproduce", "ran",
+                    f"复现 {len(repro_curves)} 条曲线 vs 论文 {len(paper_curves)} 条曲线，"
+                    f"配对 {len(comparisons)} 组（见 repro_comparisons.json）",
+                    count=len(comparisons),
+                )
+            else:
+                summary.mark("raw_data_reproduce", "ran",
+                             "未提取到可复现曲线（数据文件/脚本 dump 均无有效点序列）", count=0)
+        else:
+            summary.mark("raw_data_reproduce", "skipped",
+                         "需 --raw-data <dir> 提供原始数据（.npy/.csv/.json）与绘图脚本（--dump 协议）以做复现对表")
+
         _assign_uids(summary.findings)
         applied = _apply_review(summary.findings, Path(args.review).expanduser().resolve() if args.review else None)
         if applied:
@@ -522,6 +551,7 @@ def main() -> None:
     p_chk.add_argument("--fetch-truth", action="store_true", help="联网溯源基线真值并回填本地索引（默认关闭）")
     p_chk.add_argument("--max-truth", type=int, default=10, help="联网溯源基线数上限（默认 10）")
     p_chk.add_argument("--source-papers", help="baseline 源论文 PDF 目录，供「压基线」真值对表（识别到的 baseline 清单见报告）")
+    p_chk.add_argument("--raw-data", help="原始数据目录（.npy/.npz/.csv/.json 数据文件 + 按 --dump 协议重跑的 .py 绘图脚本），做「重跑复现、逐点比对」最后一层取证")
     p_chk.add_argument("--max-bib-check", type=int, default=80, help="联网核验引文条数上限（默认 80）")
     p_chk.add_argument("--review", help="复核结论 JSON 路径，回填 review_status 与降级证据")
     p_chk.set_defaults(func=cmd_check)

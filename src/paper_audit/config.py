@@ -18,6 +18,11 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "bitmap_local_diff_low": 0.08,     # 整图差异占比：低于此判同组子图/局部差异（降级 LOW）
     "benford_chi2": 15.5,              # Benford 卡方阈值 (df=8, p<0.05)
     "last_digit_bias": 0.25,           # 末位数字集中度阈值
+    # 复现对表（--raw-data）：归一化空间逐点比对阈值
+    "repro_rmse_match": 0.03,          # RMSE 低于此 + r 高于 repro_r_match → 判「吻合」
+    "repro_r_match": 0.99,             # Pearson r 高于此 + RMSE 低于 repro_rmse_match → 吻合
+    "repro_rmse_mismatch": 0.12,       # RMSE 高于此 或 r 低于 repro_r_mismatch → 判「不符」
+    "repro_r_mismatch": 0.90,          # Pearson r 低于此 或 RMSE 高于 repro_rmse_mismatch → 不符
 }
 
 

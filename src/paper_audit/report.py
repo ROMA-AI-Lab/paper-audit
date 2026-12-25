@@ -91,6 +91,15 @@ def _next_steps(summary: AuditSummary) -> list[str]:
             "长期审同一领域还可构建私有真值库反复复用。"
         )
 
+    # 原始数据 + 绘图脚本复现（最后一层取证）
+    rr = summary.coverage.get("raw_data_reproduce")
+    if rr and rr.status == "skipped":
+        tips.append(
+            "本轮未提供原始数据。加 `--raw-data <目录>`（.npy/.csv/.json 数据文件 + 按 `--dump` 协议"
+            "重跑的 .py 绘图脚本），可把「疑似占位曲线」升级为「重跑复现、逐点比对」的实锤——"
+            "这是当前唯一能把曲线真伪做成硬证据的一层，示例见 `examples/reproduce_example.py`。"
+        )
+
     # 通用收口
     tips.append(
         "完整方法论见 `ADVANCED.md`（如何发挥最强性能），复制即用脚本见 `examples/` 目录"
@@ -193,6 +202,24 @@ def render_markdown(summary: AuditSummary, role: str = "advisor") -> str:
         lines.append("")
         sec += 1
 
+    if summary.repro_comparisons:
+        lines.append(f"## {sec}、复现对表（原始数据 + 绘图脚本逐点比对）")
+        lines.append(
+            "以下把 `--raw-data` 提供的复现曲线与论文呈现曲线做归一化逐点比对。"
+            "`label` 为 `match`＝吻合（复现通过，可为疑似占位曲线降级背书）；"
+            "`partial`＝部分偏离（存疑，需确认配对/刻度）；`mismatch`＝显著不符（见高危节）。"
+            "比对基于归一化形状，坐标刻度/量纲差异须人工最终确认。"
+        )
+        for rec in summary.repro_comparisons:
+            icon = {"match": "✅", "partial": "🟡", "mismatch": "🔴"}.get(rec.get("label"), "·")
+            lines.append(
+                f"- {icon} `{rec.get('paper_curve')}` ↔ `{rec.get('repro_curve')}`"
+                f"（RMSE={rec.get('rmse')}，r={rec.get('pearson_r')}，"
+                f"max_dev={rec.get('max_dev')}，n={rec.get('n_pts')}）"
+            )
+        lines.append("")
+        sec += 1
+
     lines.append(f"## {sec}、覆盖度与运行指纹")
     if summary.coverage:
         for name, c in summary.coverage.items():
@@ -292,6 +319,23 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
             fp_lines.append(f"生效阈值：<code>{html.escape(str(th))}</code>")
     fp_block = "<br/>".join(fp_lines)
 
+    repro_block = ""
+    if summary.repro_comparisons:
+        icon = {"match": "✅", "partial": "🟡", "mismatch": "🔴"}
+        parts = []
+        for r in summary.repro_comparisons:
+            label = r.get("label", "")
+            parts.append(
+                f"{icon.get(label, '·')} <code>{html.escape(str(r.get('paper_curve')))}</code> ↔ "
+                f"<code>{html.escape(str(r.get('repro_curve')))}</code>"
+                f"（RMSE={r.get('rmse')}，r={r.get('pearson_r')}，max_dev={r.get('max_dev')}）"
+            )
+        repro_block = (
+            '<h2>复现对表（原始数据 + 绘图脚本逐点比对）</h2><p class="meta">'
+            + "；".join(parts)
+            + "</p>"
+        )
+
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -334,6 +378,7 @@ def render_html(summary: AuditSummary, role: str = "advisor") -> str:
   {_cards(meds, "med")}
   <h2>三、低风险提示</h2>
   {_cards(lows, "low")}
+  {repro_block}
   <h2>四、覆盖度与运行指纹</h2>
   <p class="meta">{fp_block}</p>
   <ul>{cov_rows}</ul>

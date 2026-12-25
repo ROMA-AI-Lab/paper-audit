@@ -3,6 +3,7 @@ from .bitmap_plot_reconstruction import reconstruct_bitmap_curves
 from .pdf_bitmap_forensics import analyze_corpus_bitmaps
 from .pdf_table_forensics import analyze_pdf_tables
 from .raster_image import analyze_excel_files, analyze_raster_images
+from .raw_data_reproduce import collect_paper_curves, compare_curves, load_repro_curves
 from .repo_ast import analyze_repo
 from .source_paper_truth import (
     compare_against_source_papers,
@@ -43,13 +44,16 @@ __all__ = [
     "analyze_vector_pdfs_and_tikz",
     "build_llm_caller",
     "build_vlm_caller",
+    "collect_paper_curves",
     "compare_against_source_papers",
+    "compare_curves",
     "compare_baseline_against_truth",
     "detect_truth_discrepancy",
     "extract_baselines_from_tex",
     "extract_tables_from_pdf_dir",
     "fetch_truth_for_baseline",
     "load_index",
+    "load_repro_curves",
     "locate_source",
     "lookup_local",
     "reconstruct_bitmap_curves",

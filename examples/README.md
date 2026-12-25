@@ -8,6 +8,7 @@
 |---|---|---|
 | `my_llm.py` | 接任意 OpenAI 兼容文本大模型，判正文↔表格语义矛盾 | `--llm-cmd` |
 | `my_vlm.py` | 接任意 OpenAI 兼容视觉大模型，读位图表格页 | `--vlm-cmd` |
+| `reproduce_example.py` | `--raw-data` 绘图脚本示例（`--dump` 协议） | `--raw-data` |
 | `run_audit.sh` | 三档位一键脚本 | —— |
 | `paperaudit.yml.example` | 阈值配置示例 | `--config` |
 
@@ -72,9 +73,41 @@ paper-audit check \
 ```
 
 - `--source-papers ./baseline_pdfs`：把 baseline 的源论文 PDF 放进去，自动「压基线」对表。
+- `--raw-data ./raw_data`：把原始数据（.npy/.npz/.csv/.json）与绘图脚本（`--dump` 协议）放进去，自动「重跑复现、逐点比对」——这是当前唯一能把「疑似占位曲线」做成硬证据的一层。
 - `--vlm-cmd`：批量读渲染出的位图表格页，结果落盘 `vlm_review.json`，只作辅助证据。
 - `--config .paperaudit.yml`：调阈值（见 `paperaudit.yml.example`）。
 - `--review review.json`：回填「检出→复核→降级证据」，格式 `{"rules": [{"uid": "#1", "status": "downgraded", "evidence": "..."}]}`。
+
+## 原始数据 + 绘图脚本复现（`--raw-data`）
+
+**目录约定**：把论文对应的原始数据和绘图脚本放进一个目录，例如：
+
+```
+raw_data/
+├── results.npy          # 1D→单曲线(x=索引)；2D(N,2)→(x,y)；2D(N,K>2)→K 条曲线
+├── metrics.csv          # 同上约定（列分隔）
+├── run_ablation.json    # [{"name","x","y"},...] 或 {"x":[...],"y":[...]}
+└── plot_ablation.py     # 绘图脚本，须实现 --dump 协议（见下）
+```
+
+**脚本 `--dump` 协议**：paper-audit 会以 `python3 plot_ablation.py --dump out.json` 调用脚本，脚本把要画的曲线点序列写到 `out.json`。参考 `reproduce_example.py`：
+
+```python
+# 脚本检测到 --dump 时，输出点序列 JSON
+json.dump([{"name": "Ours", "x": [...], "y": [...]}], open(out, "w"))
+```
+
+脚本平时照常 `python3 plot_ablation.py` 画图；只有带 `--dump` 时才额外导出，两者互不影响。
+
+**完整命令**：
+
+```bash
+paper-audit check \
+  --pdf ./paper.pdf --raw-data ./raw_data \
+  --json audit.json --out report.md
+```
+
+引擎会：① 加载数据文件 / 重跑脚本得到「真实应有曲线」；② 从论文 PDF 提取「实际呈现曲线」（矢量基元优先，纯位图用重建桥）；③ 归一化逐点比对，算 RMSE / 相关系数 / 最大偏差。形状显著偏离 → 🔴 HIGH「复现曲线与论文曲线显著不符」；吻合 → ✅ 记入「复现通过」证据（可为疑似占位曲线降级背书）。比对基于归一化形状，坐标刻度/量纲差异须人工最终确认。
 
 ## 环境变量速查
 
